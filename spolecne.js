@@ -79,7 +79,7 @@ async function currentUser() {
   // Účet, kterému administrátor odebral přístup (profiles.active = false),
   // se dovnitř nesmí dostat ani se starou session z prohlížeče.
   if (p && p.active === false) { try { await c.auth.signOut(); } catch (e) { console.error(e); } return null; }
-  return { name: (p && p.name) || user.email, role: (p && p.role) || "lektor" };
+  return { id: user.id, name: (p && p.name) || user.email, role: (p && p.role) || "lektor" };
 }
 
 // Poslední pojistka odhlášení: smaže stopy po přihlášení přímo z prohlížeče.

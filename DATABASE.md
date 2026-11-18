@@ -23,6 +23,7 @@ spustit v Supabase SQL editoru.
 | `payments` | platby klientů (částka + kredit hodin) – kartotéka | **nemaže se** (finanční podklad) |
 | `credit_log` | čerpání kreditu (1 řádek = účast na odučené lekci) | **nemaže se**, plní se triggery |
 | `diagnostics` | výsledky diagnostických testů + vygenerovaný plán | nemaže se |
+| `evaluations` | průběžné hodnocení klienta (známky 1–5, potřeba přípravy, komentář lektora) | nemaže se; smaže se jen s klientem |
 | `profiles` | přihlašovací role (admin / lektor) | – |
 
 **Odučené hodiny v kartotéce.** V kartě klienta je sekce *Odučené hodiny*:
@@ -358,6 +359,19 @@ výsledky z tabulky `diagnostics` a přes Claude API vygeneruje slovně bohatou
 zprávu pro rodiče. Tlačítko „Vygenerovat zprávu (AI)" se pak jen přidá na
 stránku diagnostiky. Základní vyhodnocení ale zůstane algoritmické – je
 spolehlivé a zadarmo.
+
+**Průběžné hodnocení.** V kartě žáka je vedle Češtiny a Matematiky záložka
+*Průběžné hodnocení*. Lektor jednou za čas (typicky jednou měsíčně) oznámkuje
+klienta 1–5 jako ve škole – pozornost, aktivita a spolupráce, samostatnost,
+porozumění učivu – vybere potřebu intenzivnější přípravy a napíše krátký
+komentář (tabulka `evaluations`). Záložka ukazuje graf vývoje a srovnání
+prvního a posledního měsíce; tlačítko *Zpráva pro rodiče* vytiskne souhrn.
+Zapisovat smí každý přihlášený včetně lektora, mazat autor, administrátor
+a auditor.
+
+**Lektoři žáka** se v diagnostice berou z rozvrhu – pohled `student_lectors`
+spojí účast na lekcích s lektorem a předmětem (bez zrušených lekcí a bez
+zápisů „lektor u stolu").
 
 ## 9) Přechod do ostrého provozu
 

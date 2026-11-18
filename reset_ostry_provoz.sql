@@ -29,6 +29,7 @@ union all select 'payments',      count(*) from payments
 union all select 'credit_log',    count(*) from credit_log
 union all select 'work_log',      count(*) from work_log
 union all select 'diagnostics',   count(*) from diagnostics
+union all select 'evaluations',   count(*) from evaluations
 union all select 'notifications', count(*) from notifications
 order by 1;
 
@@ -37,6 +38,7 @@ order by 1;
 -- ---------------------------------------------------------------------------
 -- truncate table
 --   notifications,
+--   evaluations,
 --   credit_log,
 --   work_log,
 --   attendance,

@@ -170,9 +170,11 @@ v appce (Rozvrh → **Účty**), viz kapitola 3c.
    [`migrace_smlouva_a_mazani.sql`](migrace_smlouva_a_mazani.sql)
    (smlouva od–do, výuka osobně/online, mazání klientů a lektorů z kartoték)
    , [`migrace_online_stoly.sql`](migrace_online_stoly.sql) (vlastní stoly
-   Online 1, 2… pro online výuku) a
+   Online 1, 2… pro online výuku),
    [`migrace_zalohy_oznaceni_oduceno.sql`](migrace_zalohy_oznaceni_oduceno.sql)
-   (zálohy, kontaktováno/problémový, odučeno ve 21:00).
+   (zálohy, kontaktováno/problémový, odučeno ve 21:00) a
+   [`migrace_prubezne_hodnoceni.sql`](migrace_prubezne_hodnoceni.sql)
+   (průběžné hodnocení klientů, lektoři žáka v diagnostice).
 4. Kdyby v databázi zůstala testovací data z prototypu, smaže je
    [`reset_ostry_provoz.sql`](reset_ostry_provoz.sql) (nevratné, čti
    komentáře v souboru).
@@ -240,6 +242,7 @@ Po přihlášení appka zná roli uživatele. Role se nastavuje při zakládán�
 | Materiály na procvičování – otevřít | ✅ | ✅ | ✅ |
 | Materiály na procvičování – nahrát a smazat | – | ✅ | ✅ |
 | Stáhnout rozvrh do Excelu | – | ✅ | ✅ |
+| Průběžné hodnocení klienta – zapsat | ✅ | ✅ | ✅ |
 | Nastavit barvy stolů | – | ✅ | ✅ |
 | **Záloha dat – stáhnout a obnovit** | – | **–** | ✅ |
 | Kartotéka lektorů (kontakt, smlouva, klíče, hodiny) | – | ✅ | ✅ |
@@ -316,6 +319,7 @@ Plán automatizace (zatím nenaprogramováno):
 | `migrace_smlouva_a_mazani.sql` | Smlouva od–do, výuka osobně/online, mazání klientů a lektorů |
 | `migrace_online_stoly.sql` | Vlastní stoly Online 1, 2… pro online výuku |
 | `migrace_zalohy_oznaceni_oduceno.sql` | Zálohy z appky, kontaktováno/problémový, odučeno ve 21:00 |
+| `migrace_prubezne_hodnoceni.sql` | Průběžné hodnocení klientů a lektoři žáka v diagnostice |
 | `reset_ostry_provoz.sql` | Jednorázové smazání všech provozních dat |
 | `diagnostika.html` + `diagnostika.js` | Diagnostický test a plán přípravy |
 | `kartoteka.html` + `kartoteka.js` | Kartotéka klientů: platby a kredit hodin |

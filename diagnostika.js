@@ -3,8 +3,8 @@
 //
 // Průchod appkou:
 //   1) vyhledám žáka v seznamu (data z kartotéky, tabulka `students`),
-//   2) otevřu jeho kartu: škola, třída, historie testů, sloupcový graf,
-//      vývoj v čase a doporučená příprava,
+//   2) otevřu jeho kartu: třída, lektoři z rozvrhu, historie testů,
+//      sloupcový graf, vývoj v čase a doporučená příprava,
 //   3) administrátor může zadat nový test nebo založit nového žáka,
 //   4) tlačítko „Zpráva pro rodiče" vytiskne A4 souhrn (v dialogu tisku
 //      stačí zvolit „Uložit jako PDF").
@@ -12,6 +12,7 @@
 // Práva: role se čte z tabulky `profiles` (admin / auditor / lektor).
 // Testy zadává administrátor i auditor, lektor smí jen číst a tisknout;
 // zápis navíc hlídá RLS v databázi (viz schema.sql).
+// Průběžné hodnocení (záložka vedle předmětů) zapisuje každý, i lektor.
 //
 // Vyhodnocení je ALGORITMICKÉ (pevná pravidla), ne AI – funguje hned, zdarma
 // a pro stejné body dá vždy stejný výsledek.
@@ -180,7 +181,7 @@ function testWord(n) { return plural(n, "test", "testy", "testů"); }
 const DbStore = {
   async listStudents() {
     const { data, error } = await db().from("students")
-      .select("id, name, school, grade, category, subjects, lector_name, phone, status")
+      .select("id, name, grade, category, subjects, lector_name, phone, status")
       .order("name");
     if (error) throw error;
     return data;
@@ -192,6 +193,36 @@ const DbStore = {
       .order("taken_at", { ascending: true });
     if (error) throw error;
     return data.map(fromDbRow);
+  },
+  // Kdo klienta učí a jaký předmět – pohled student_lectors počítá z rozvrhu.
+  // Načítá se po stránkách, odpověď má strop 1000 řádků.
+  async listStudentLectors() {
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await db().from("student_lectors")
+        .select("student_id, subject, lector_name, last_at")
+        .order("student_id").order("lector_name").order("subject")
+        .range(from, from + 999);
+      if (error) throw error;
+      out.push(...data);
+      if (data.length < 1000) return out;
+    }
+  },
+  // Průběžná hodnocení jednoho klienta.
+  async listEvaluations(studentId) {
+    const { data, error } = await db().from("evaluations").select("*")
+      .eq("student_id", studentId).order("period").order("created_at");
+    if (error) throw error;
+    return data || [];
+  },
+  async addEvaluation(row) {
+    const { data, error } = await db().from("evaluations").insert(row).select("*").single();
+    if (error) throw error;
+    return data;
+  },
+  async removeEvaluation(id) {
+    const { error } = await db().from("evaluations").delete().eq("id", id);
+    if (error) throw error;
   },
   async addStudent(fields) {
     const { data, error } = await db().from("students").insert(fields).select("*").single();
@@ -300,8 +331,8 @@ function storageErrorCz(msg) {
   return m;
 }
 
-// Škola se do testu neukládá – bere se vždy z aktuální karty žáka
-// (tabulka `students`), aby se údaje nerozcházely.
+// Třída se do testu ukládá jen pro pořádek – zobrazuje se vždy z aktuální
+// karty žáka (tabulka `students`), aby se údaje nerozcházely.
 function fromDbRow(r) {
   return {
     id: r.id, student_id: r.student_id, student_name: r.student_name,
@@ -634,7 +665,37 @@ const state = {
   draft: null, // { test, ev, plan } – vyhodnocený, zatím neuložený test
   materials: [], // materiály ke VŠEM oblastem; filtruje se až při zobrazení
   matOpen: null, // { subject, areaKey } – co je otevřené v dialogu
+  userId: null,
+  lectors: {},   // student_id -> text „Kunkelová (MAT), Jelínek (ČJ)" z rozvrhu
+  evals: null,   // průběžná hodnocení otevřeného žáka (null = načítá se)
+  evalForm: false, // je otevřený formulář nového hodnocení
 };
+
+// Lektoři žáka podle rozvrhu; když v rozvrhu nic není, výchozí lektor/ka
+// z kartotéky.
+function lectorsText(s) {
+  return state.lectors[s.id] || s.lector_name || "";
+}
+// Z řádků pohledu student_lectors udělá text pro každého žáka. Lektor, který
+// učil naposledy, je první.
+function buildLectors(rows) {
+  const by = {};
+  rows.forEach((r) => {
+    const per = by[r.student_id] || (by[r.student_id] = {});
+    const x = per[r.lector_name] || (per[r.lector_name] = { name: r.lector_name, subjects: [], last: "" });
+    const subj = String(r.subject || "").trim();
+    if (subj && subj !== "—" && !x.subjects.includes(subj)) x.subjects.push(subj);
+    if (String(r.last_at) > x.last) x.last = String(r.last_at);
+  });
+  const out = {};
+  Object.keys(by).forEach((id) => {
+    out[id] = Object.values(by[id])
+      .sort((p, q) => (q.last > p.last ? 1 : q.last < p.last ? -1 : p.name.localeCompare(q.name, "cs")))
+      .map((x) => x.name + (x.subjects.length ? " (" + x.subjects.join(", ") + ")" : ""))
+      .join(", ");
+  });
+  return out;
+}
 
 // Materiály k jedné oblasti. Klíč oblasti je ten samý, co se ukládá do
 // `scores`, takže se dvě různé oblasti nikdy nepotkají.
@@ -660,7 +721,7 @@ function visibleStudents() {
   return state.students
     .filter((s) => former || s.status !== "former")
     .filter((s) => !onlyTested || testsOf(s.id).length)
-    .filter((s) => !q || [s.name, s.school, s.grade, s.category, s.subjects]
+    .filter((s) => !q || [s.name, lectorsText(s), s.grade, s.category, s.subjects]
       .some((v) => String(v || "").toLowerCase().includes(q)));
 }
 
@@ -682,7 +743,7 @@ function renderList() {
     if (s.status === "former") tr.className = "former";
     tr.innerHTML =
       "<td><b>" + escapeHtml(s.name) + "</b></td>" +
-      "<td>" + escapeHtml(s.school || "—") + "</td>" +
+      '<td title="' + escapeHtml(lectorsText(s)) + '">' + escapeHtml(lectorsText(s) || "—") + "</td>" +
       "<td>" + escapeHtml(s.grade || "—") + "</td>" +
       "<td>" + escapeHtml(s.subjects || "—") + "</td>" +
       '<td class="num">' + (mine.length || "") + "</td>" +
@@ -712,6 +773,9 @@ function openStudent(id) {
   if (!s) return;
   state.openStudent = s;
   state.draft = null;
+  state.evals = null;
+  state.evalForm = false;
+  loadEvals(s.id);
   // otevřeme předmět, ve kterém má žák poslední test (jinak češtinu)
   const mine = testsOf(id).sort((a, b) => String(a.date).localeCompare(String(b.date)));
   state.subject = mine.length ? mine[mine.length - 1].subject : "cestina";
@@ -733,30 +797,31 @@ function metaItem(k, v) {
 function renderCard() {
   const s = state.openStudent;
   const mine = testsOf(s.id);
+  const evalTab = state.subject === EVAL_TAB;
 
   $("studentHead").innerHTML =
     '<div class="stud-head">' +
       "<div>" +
         "<h2>" + escapeHtml(s.name) + (s.status === "former" ? ' <span class="diag-note">(bývalý žák)</span>' : "") + "</h2>" +
         '<div class="stud-meta">' +
-          metaItem("Škola", s.school) +
           metaItem("Třída / ročník", s.grade) +
           metaItem("Kategorie", s.category) +
           metaItem("Předměty", s.subjects) +
-          metaItem("Lektor/ka", s.lector_name) +
+          metaItem("Lektoři", lectorsText(s)) +
           metaItem("Telefon", s.phone) +
         "</div>" +
-        '<p class="diag-note" style="margin:8px 0 0;">Škola a třída se berou z kartotéky – tam je také upravíte.</p>' +
+        '<p class="diag-note" style="margin:8px 0 0;">Třída a předměty se berou z kartotéky, lektoři z rozvrhu.</p>' +
       "</div>" +
       '<div class="stud-actions">' +
-        (isStaff() ? '<button id="newTestBtn" class="btn primary">+ Nový test</button>' : "") +
-        '<button id="printBtn" class="btn"' + (mine.length ? "" : " disabled") + ">🖨 Zpráva pro rodiče (PDF)</button>" +
+        (isStaff() && !evalTab ? '<button id="newTestBtn" class="btn primary">+ Nový test</button>' : "") +
+        '<button id="printBtn" class="btn"' + ((evalTab ? (state.evals || []).length : mine.length) ? "" : " disabled") +
+          ">🖨 Zpráva pro rodiče (PDF)</button>" +
       "</div>" +
     "</div>";
 
   const nb = $("newTestBtn");
   if (nb) nb.onclick = () => openNewTestForm();
-  $("printBtn").onclick = printReport;
+  $("printBtn").onclick = evalTab ? printEvalReport : printReport;
 
   // Záložky předmětů
   const tabs = $("subjectTabs");
@@ -777,7 +842,23 @@ function renderCard() {
     };
     tabs.appendChild(b);
   });
+  // Průběžné hodnocení – vlastní záložka vedle předmětů.
+  const eb = document.createElement("button");
+  const ecnt = (state.evals || []).length;
+  eb.innerHTML = "📈 Průběžné hodnocení" + (ecnt ? ' <span class="cnt">(' + ecnt + ")</span>" : "");
+  eb.className = evalTab ? "active" : "";
+  eb.onclick = () => {
+    state.subject = EVAL_TAB;
+    state.draft = null;
+    $("newTestCard").classList.add("hidden");
+    renderCard();
+  };
+  tabs.appendChild(eb);
 
+  $("testStrip").classList.toggle("hidden", evalTab);
+  $("testDetail").classList.toggle("hidden", evalTab);
+  $("evalView").classList.toggle("hidden", !evalTab);
+  if (evalTab) { $("newTestCard").classList.add("hidden"); renderEvalView(); return; }
   renderTestStrip();
   renderTestDetail();
 }
@@ -909,7 +990,7 @@ function openNewTestForm() {
     (S.note ? '<p class="diag-note" style="margin:-6px 0 10px;">' + escapeHtml(S.note) + "</p>" : "") +
     '<div class="form-head">' +
       '<div class="field"><label>Žák</label><input type="text" value="' + escapeHtml(s.name) + '" disabled style="width:200px;background:#f5f5f5;"></div>' +
-      '<div class="field"><label>Škola / třída</label><input type="text" value="' + escapeHtml([s.school, s.grade].filter(Boolean).join(" · ") || "—") + '" disabled style="width:260px;background:#f5f5f5;"></div>' +
+      '<div class="field"><label>Třída / ročník</label><input type="text" value="' + escapeHtml(s.grade || "—") + '" disabled style="width:160px;background:#f5f5f5;"></div>' +
       '<div class="field"><label>Datum testu</label><input type="date" id="fDate" value="' + today() + '"></div>' +
       '<div class="field"><label>Poznámka (nepovinné)</label><input type="text" id="fNote" placeholder="Např. vstupní test, doporučení PPP…"></div>' +
     "</div>" +
@@ -963,7 +1044,6 @@ function readTestForm() {
       student_name: s.name,
       subject: state.subject,
       grade: s.grade || "",
-      school: s.school || "",
       date: $("fDate").value || today(),
       note: $("fNote").value.trim(),
       scores,
@@ -1073,7 +1153,7 @@ function batchFilter() {
   const q = $("batchSearch").value.trim().toLowerCase();
   batch.matches = !q ? [] : state.students
     .filter((s) => s.status !== "former")
-    .filter((s) => [s.name, s.school, s.grade].some((v) => String(v || "").toLowerCase().includes(q)))
+    .filter((s) => [s.name, s.grade].some((v) => String(v || "").toLowerCase().includes(q)))
     .slice(0, 8);
   batch.hi = 0;
   batchRenderSug();
@@ -1087,7 +1167,7 @@ function batchRenderSug() {
   el.innerHTML = batch.matches.map((s, i) =>
     '<div class="' + (i === batch.hi ? "hi" : "") + '" data-i="' + i + '">' +
     "<span>" + escapeHtml(s.name) + "</span>" +
-    '<span class="sub">' + escapeHtml([s.school, s.grade].filter(Boolean).join(" · ")) + "</span></div>"
+    '<span class="sub">' + escapeHtml(s.grade || "") + "</span></div>"
   ).join("") +
     '<div class="new' + (batch.hi === batch.matches.length ? " hi" : "") + '" data-i="' + batch.matches.length + '">' +
     "+ Založit žáka „" + escapeHtml(q) + "“</div>";
@@ -1130,7 +1210,7 @@ function batchRenderScores() {
     '<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);">' +
       '<div class="batch-step">2 · Body – ' + escapeHtml(S.label) + "</div>" +
       '<div class="batch-chosen"><b>' + escapeHtml(s.name) + "</b>" +
-        '<span class="sub">' + escapeHtml([s.school, s.grade].filter(Boolean).join(" · ") || "škola/třída nevyplněna") + "</span>" +
+        '<span class="sub">' + escapeHtml(s.grade || "třída nevyplněna") + "</span>" +
         (done ? '<span class="sub">už má ' + done + " " + testWord(done) + " z tohoto předmětu</span>" : "") +
       "</div>" +
       '<div class="batch-scores">' +
@@ -1207,7 +1287,7 @@ async function batchSave() {
 
   const test = {
     student_id: s.id, student_name: s.name, subject: batch.subject,
-    grade: s.grade || "", school: s.school || "",
+    grade: s.grade || "",
     date: $("batchDate").value || today(), note: "", scores,
   };
   const ev = evaluate(test.subject, test.scores);
@@ -1272,12 +1352,12 @@ function batchRenderLog() {
 let afterStudentCreated = null; // callback, když se žák zakládá z hromadného zadávání
 
 function openNewStudent(prefillName, onDone) {
-  ["nsName", "nsSchool", "nsGrade", "nsCategory", "nsPhone", "nsSubjects"].forEach((id) => { $(id).value = ""; });
+  ["nsName", "nsGrade", "nsCategory", "nsPhone", "nsSubjects"].forEach((id) => { $(id).value = ""; });
   $("nsName").value = prefillName || "";
   afterStudentCreated = onDone || null;
   $("nsError").textContent = "";
   $("newStudentModal").classList.remove("hidden");
-  ($("nsName").value ? $("nsSchool") : $("nsName")).focus();
+  ($("nsName").value ? $("nsGrade") : $("nsName")).focus();
 }
 
 async function saveNewStudent() {
@@ -1288,7 +1368,6 @@ async function saveNewStudent() {
   try {
     const s = await Store.addStudent({
       name,
-      school: $("nsSchool").value.trim() || null,
       grade: $("nsGrade").value.trim() || null,
       category: $("nsCategory").value.trim() || null,
       phone: $("nsPhone").value.trim() || null,
@@ -1316,6 +1395,281 @@ async function saveNewStudent() {
 }
 
 // ---------------------------------------------------------------------------
+// PRŮBĚŽNÉ HODNOCENÍ
+// ---------------------------------------------------------------------------
+// Lektor jednou za čas (typicky jednou měsíčně) oznámkuje klienta 1–5 jako
+// ve škole, vybere, jestli je potřeba intenzivnější příprava, a napíše krátký
+// komentář. Hodnocení se ukládají (tabulka evaluations) a záložka ukazuje
+// vývoj v čase – graf i srovnání prvního a posledního měsíce.
+// Zapisovat smí každý přihlášený, mazat autor, administrátor a auditor.
+// ---------------------------------------------------------------------------
+const EVAL_TAB = "hodnoceni";
+const CRITERIA = [
+  { key: "attention", name: "Pozornost", hint: "soustředění během výuky", color: "#2f5fbf" },
+  { key: "activity", name: "Aktivita a spolupráce", hint: "zapojení do výuky, snaha", color: "#2e7d32" },
+  { key: "independence", name: "Samostatnost", hint: "schopnost pracovat bez pomoci lektora", color: "#ef6c00" },
+  { key: "understanding", name: "Porozumění učivu", hint: "pochopení probírané látky", color: "#8e24aa" },
+];
+const INTENSITY = [
+  { key: "ok", label: "Současná intenzita je dostačující.", cls: "strong" },
+  { key: "homework", label: "Doporučeno více domácího procvičování.", cls: "mid" },
+  { key: "frequency", label: "Doporučeno navýšit frekvenci doučování.", cls: "mid" },
+  { key: "intensive", label: "Nutná intenzivnější příprava – výrazné mezery v učivu.", cls: "weak" },
+];
+function intensityInfo(k) { return INTENSITY.find((x) => x.key === k) || { label: k || "—", cls: "" }; }
+// Známka 1–2 zelená, 3 oranžová, 4–5 červená (stejné barvy jako u testů).
+function gradeBand(g) { return g <= 2 ? "strong" : g < 4 ? "mid" : "weak"; }
+function fmtGrade(n) { return (Math.round(n * 10) / 10).toFixed(1).replace(".", ","); }
+// "2026-11-01" -> "listopad 2026"
+function monthCz(iso) {
+  const [y, m] = String(iso).slice(0, 10).split("-").map(Number);
+  return MONTHS[m - 1].toLowerCase() + " " + y;
+}
+function evalAvg(e) { return CRITERIA.reduce((s, c) => s + Number(e[c.key]), 0) / CRITERIA.length; }
+function sortEvalsNewest(list) {
+  return list.slice().sort((p, q) => String(q.period).localeCompare(String(p.period)) ||
+    String(q.created_at).localeCompare(String(p.created_at)));
+}
+// Hodnocení po měsících (víc hodnocení v jednom měsíci, třeba od dvou
+// lektorů, se zprůměruje). Seřazeno od nejstaršího.
+function evalMonths(list) {
+  const by = {};
+  list.forEach((e) => {
+    const k = String(e.period).slice(0, 7);
+    (by[k] = by[k] || []).push(e);
+  });
+  return Object.keys(by).sort().map((k) => {
+    const g = by[k];
+    const o = { period: k + "-01", count: g.length };
+    CRITERIA.forEach((c) => { o[c.key] = g.reduce((s, e) => s + Number(e[c.key]), 0) / g.length; });
+    o.avg = evalAvg(o);
+    return o;
+  });
+}
+
+async function loadEvals(studentId) {
+  let list = [];
+  try { list = await Store.listEvaluations(studentId); }
+  catch (e) { console.error("Hodnocení se nepodařilo načíst:", e); }
+  // Mezitím mohl uživatel otevřít jiného žáka.
+  if (!state.openStudent || state.openStudent.id !== studentId) return;
+  state.evals = list;
+  if (!$("cardView").classList.contains("hidden")) renderCard();
+}
+
+function canDeleteEval(e) { return isStaff() || (state.userId && e.created_by === state.userId); }
+
+// Graf vývoje: osa x = měsíce, osa y = známka (1 nahoře, ať „nahoru" znamená
+// lépe). Jedna čára za každé kritérium.
+function evalChartSVG(months) {
+  const n = months.length;
+  const W = 520, H = 210, L = 26, R = 12, T = 12, B = 30;
+  const iw = W - L - R, ih = H - T - B;
+  const x = (i) => L + (n === 1 ? iw / 2 : (iw * i) / (n - 1));
+  const y = (g) => T + ((g - 1) / 4) * ih;
+  let s = '<svg viewBox="0 0 ' + W + " " + H + '" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Vývoj průběžného hodnocení v čase">';
+  [1, 2, 3, 4, 5].forEach((g) => {
+    s += '<line x1="' + L + '" y1="' + y(g) + '" x2="' + (W - R) + '" y2="' + y(g) + '" stroke="#e8e8e8"/>' +
+      '<text x="' + (L - 6) + '" y="' + (y(g) + 3) + '" text-anchor="end" font-size="9" fill="#999">' + g + "</text>";
+  });
+  months.forEach((m, i) => {
+    const [yy, mm] = m.period.split("-").map(Number);
+    s += '<text x="' + x(i).toFixed(1) + '" y="' + (H - 10) + '" text-anchor="middle" font-size="9" fill="#888">' + mm + "/" + String(yy).slice(2) + "</text>";
+  });
+  CRITERIA.forEach((c) => {
+    const pts = months.map((m, i) => x(i).toFixed(1) + "," + y(m[c.key]).toFixed(1));
+    if (n > 1) s += '<polyline points="' + pts.join(" ") + '" fill="none" stroke="' + c.color + '" stroke-width="2" opacity=".85"/>';
+    months.forEach((m, i) => {
+      s += '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(m[c.key]).toFixed(1) + '" r="3.2" fill="' + c.color + '">' +
+        "<title>" + escapeHtml(c.name) + " – " + monthCz(m.period) + ": " + fmtGrade(m[c.key]) + "</title></circle>";
+    });
+  });
+  return s + "</svg>";
+}
+
+// Srovnání prvního a posledního měsíce. Známka klesla = zlepšení.
+function evalStatsHtml(months) {
+  const first = months[0], last = months[months.length - 1];
+  const row = (name, color, a, b) => {
+    const d = Math.round((a - b) * 10) / 10;
+    const trend = d > 0 ? '<span class="tr up">▲ zlepšení o ' + fmtGrade(d) + "</span>"
+      : d < 0 ? '<span class="tr down">▼ zhoršení o ' + fmtGrade(-d) + "</span>"
+      : '<span class="tr same">beze změny</span>';
+    return "<tr><td>" + (color ? '<span class="dot" style="background:' + color + '"></span>' : "") + escapeHtml(name) + "</td>" +
+      '<td class="num">' + fmtGrade(a) + '</td><td class="num">' + fmtGrade(b) + "</td><td>" + trend + "</td></tr>";
+  };
+  return '<table class="eval-stats"><tr><th>Oblast</th><th class="num">' + escapeHtml(monthCz(first.period)) +
+    '</th><th class="num">' + escapeHtml(monthCz(last.period)) + "</th><th>Vývoj</th></tr>" +
+    CRITERIA.map((c) => row(c.name, c.color, first[c.key], last[c.key])).join("") +
+    row("Průměr", "", first.avg, last.avg).replace("<tr>", '<tr class="avg">') + "</table>";
+}
+
+// Jedno hodnocení jako blok (karta i tisk).
+function evalBlockHtml(e, tisk) {
+  const it = intensityInfo(e.intensity);
+  return '<div class="eval-item avoid-break">' +
+    '<div class="eval-item-head"><b>' + escapeHtml(monthCz(e.period)) + "</b>" +
+      (e.subject ? " · " + escapeHtml(e.subject) : "") +
+      (e.lector_name ? ' · <span class="diag-note">' + escapeHtml(e.lector_name) + "</span>" : "") +
+      ' <span class="diag-note">· průměr ' + fmtGrade(evalAvg(e)) + "</span>" +
+      (!tisk && canDeleteEval(e) ? '<button class="btn eval-del" data-del-eval="' + escapeHtml(e.id) + '">Smazat</button>' : "") +
+    "</div>" +
+    '<div class="eval-grades">' + CRITERIA.map((c) =>
+      '<span class="eval-grade"><span class="k">' + escapeHtml(c.name) + '</span> <span class="lvl ' + gradeBand(Number(e[c.key])) + '">' + e[c.key] + "</span></span>"
+    ).join("") + "</div>" +
+    '<div class="eval-int"><span class="lvl ' + it.cls + '">' + escapeHtml(it.label) + "</span></div>" +
+    (e.comment ? '<div class="eval-comment">' + escapeHtml(e.comment) + "</div>" : "") +
+  "</div>";
+}
+
+// Graf a srovnání (karta i tisk); u jediného měsíce zatím není co srovnávat.
+function evalProgressHtml(months) {
+  if (months.length < 2) {
+    return '<p class="diag-note">Graf a srovnání se ukážou, jakmile budou hodnocení aspoň ze dvou měsíců.</p>';
+  }
+  return '<div class="eval-progress"><div class="chart-box">' + evalChartSVG(months) + "</div>" +
+    '<div class="eval-legend">' + CRITERIA.map((c) => '<span><span class="dot" style="background:' + c.color + '"></span>' + escapeHtml(c.name) + "</span>").join("") + "</div>" +
+    '<p class="chart-cap">Známky 1–5 jako ve škole, 1 je nejlepší – čím výš bod je, tím lépe. Víc hodnocení v jednom měsíci se zprůměruje.</p></div>' +
+    evalStatsHtml(months);
+}
+
+function renderEvalView() {
+  const el = $("evalView");
+  if (state.evals === null) { el.innerHTML = '<div class="diag-card"><span class="diag-note">Načítám hodnocení…</span></div>'; return; }
+  const list = sortEvalsNewest(state.evals);
+  const months = evalMonths(state.evals);
+
+  let html = '<div class="diag-card">' +
+    '<div class="eval-top"><h2 style="margin:0;">📈 Průběžné hodnocení</h2>' +
+      (state.evalForm ? "" : '<button id="newEvalBtn" class="btn primary">+ Nové hodnocení</button>') + "</div>" +
+    '<p class="diag-note" style="margin:6px 0 0;">Hodnocení zapisuje lektor zhruba jednou měsíčně. Známky 1–5 jako ve škole (1 = výborně). ' +
+      "Slouží nám i jako zpětná vazba rodičům – vytiskne se tlačítkem Zpráva pro rodiče.</p>" +
+    (state.evalForm ? evalFormHtml() : "") +
+  "</div>";
+
+  if (!list.length) {
+    html += '<div class="diag-card"><span class="diag-note">Zatím žádné hodnocení.</span></div>';
+  } else {
+    html += '<div class="diag-card"><h2>Vývoj v čase</h2>' + evalProgressHtml(months) + "</div>" +
+      '<div class="diag-card"><h2>Hodnocení (' + list.length + ")</h2>" + list.map((e) => evalBlockHtml(e)).join("") + "</div>";
+  }
+  el.innerHTML = html;
+
+  const nb = $("newEvalBtn");
+  if (nb) nb.onclick = () => { state.evalForm = true; renderEvalView(); };
+  if (state.evalForm) bindEvalForm();
+  el.querySelectorAll("[data-del-eval]").forEach((b) => {
+    b.onclick = async () => {
+      const e = state.evals.find((x) => x.id === b.dataset.delEval);
+      if (!e || !confirm("Smazat hodnocení za " + monthCz(e.period) + "?")) return;
+      b.disabled = true;
+      try {
+        await Store.removeEvaluation(e.id);
+        state.evals = state.evals.filter((x) => x.id !== e.id);
+        renderCard();
+      } catch (err) {
+        b.disabled = false;
+        alert("Smazání se nepovedlo: " + (err.message || err));
+      }
+    };
+  });
+}
+
+function evalFormHtml() {
+  const now = new Date();
+  const month = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0");
+  return '<div class="eval-form">' +
+    '<div class="form-head">' +
+      '<div class="field"><label>Hodnocený měsíc</label><input type="month" id="eMonth" value="' + month + '"></div>' +
+      '<div class="field"><label>Předmět (nepovinné)</label><input type="text" id="eSubject" placeholder="např. MAT"></div>' +
+      '<div class="field"><label>Hodnotí</label><input type="text" value="' + escapeHtml(state.userName) + '" disabled style="background:#f5f5f5;"></div>' +
+    "</div>" +
+    CRITERIA.map((c) =>
+      '<div class="eval-crit"><div class="eval-crit-name"><b>' + escapeHtml(c.name) + '</b> <span class="diag-note">– ' + escapeHtml(c.hint) + "</span></div>" +
+      '<div class="grade-pick">' + [1, 2, 3, 4, 5].map((g) =>
+        '<label><input type="radio" name="e_' + c.key + '" value="' + g + '"><span>' + g + "</span></label>").join("") + "</div></div>"
+    ).join("") +
+    '<div class="eval-crit"><div class="eval-crit-name"><b>Potřeba intenzivnější přípravy</b></div>' +
+      '<div class="int-pick">' + INTENSITY.map((it) =>
+        '<label><input type="radio" name="e_intensity" value="' + it.key + '"> ' + escapeHtml(it.label) + "</label>").join("") + "</div></div>" +
+    '<div class="eval-crit"><div class="eval-crit-name"><b>Komentář lektora</b> <span class="diag-note">(krátce – uvidí ho i rodiče)</span></div>' +
+      '<textarea id="eComment" rows="3"></textarea></div>' +
+    '<div class="diag-actions">' +
+      '<button id="eSave" class="btn primary">💾 Uložit hodnocení</button>' +
+      '<button id="eCancel" class="btn">Zrušit</button>' +
+      '<span id="eError" class="diag-error"></span>' +
+    "</div>" +
+  "</div>";
+}
+
+function bindEvalForm() {
+  $("eCancel").onclick = () => { state.evalForm = false; renderEvalView(); };
+  $("eSave").onclick = saveEval;
+}
+
+async function saveEval() {
+  const pick = (name) => { const r = document.querySelector('input[name="' + name + '"]:checked'); return r ? r.value : null; };
+  const month = $("eMonth").value;
+  if (!/^\d{4}-\d{2}$/.test(month)) { $("eError").textContent = "Vyberte hodnocený měsíc."; return; }
+  const row = {
+    student_id: state.openStudent.id,
+    period: month + "-01",
+    subject: $("eSubject").value.trim() || null,
+    intensity: pick("e_intensity"),
+    comment: $("eComment").value.trim() || null,
+    lector_name: state.userName || null,
+  };
+  for (const c of CRITERIA) {
+    const v = pick("e_" + c.key);
+    if (!v) { $("eError").textContent = "Vyberte známku: " + c.name + "."; return; }
+    row[c.key] = Number(v);
+  }
+  if (!row.intensity) { $("eError").textContent = "Vyberte potřebu intenzivnější přípravy."; return; }
+
+  const btn = $("eSave");
+  btn.disabled = true;
+  try {
+    const saved = await Store.addEvaluation(row);
+    state.evals.push(saved);
+    state.evalForm = false;
+    renderCard();
+  } catch (e) {
+    btn.disabled = false;
+    const msg = String(e.message || e);
+    $("eError").textContent = /relation .*evaluations|schema cache/i.test(msg)
+      ? "Hodnocení zatím není v databázi zapnuté – spusťte migrace_prubezne_hodnoceni.sql."
+      : "Uložení se nepovedlo: " + msg;
+  }
+}
+
+// Zpráva pro rodiče z průběžného hodnocení.
+function printEvalReport() {
+  const s = state.openStudent;
+  const list = sortEvalsNewest(state.evals || []);
+  if (!list.length) { alert("Zatím není co vytisknout."); return; }
+  const months = evalMonths(list);
+  const last = list[0];
+  $("printArea").innerHTML =
+    '<div class="p-head">' +
+      '<div class="p-org">' + escapeHtml(ORG_NAME) + "</div>" +
+      '<div class="p-title">Průběžné hodnocení – zpráva pro rodiče</div>' +
+    "</div>" +
+    '<div class="p-ident">' +
+      "<div><span class=\"k\">Žák:</span> <b>" + escapeHtml(s.name) + "</b></div>" +
+      "<div><span class=\"k\">Období:</span> " + escapeHtml(monthCz(months[0].period)) +
+        (months.length > 1 ? " – " + escapeHtml(monthCz(months[months.length - 1].period)) : "") + "</div>" +
+      "<div><span class=\"k\">Třída / ročník:</span> " + escapeHtml(s.grade || "—") + "</div>" +
+      "<div><span class=\"k\">Lektoři:</span> " + escapeHtml(lectorsText(s) || "—") + "</div>" +
+    "</div>" +
+    "<h3>Poslední hodnocení</h3>" + evalBlockHtml(last, true) +
+    (months.length > 1 ? '<div class="avoid-break"><h3>Vývoj v čase</h3>' + evalProgressHtml(months) + "</div>" : "") +
+    (list.length > 1 ? "<h3>Předchozí hodnocení</h3>" + list.slice(1).map((e) => evalBlockHtml(e, true)).join("") : "") +
+    '<div class="p-foot">Známky 1–5 jako ve škole (1 = výborně). Zprávu vystavil ' + escapeHtml(ORG_NAME) +
+      ", " + fmtDateCz(today()) + ".</div>";
+  window.print();
+}
+
+// ---------------------------------------------------------------------------
 // Tisková zpráva pro rodiče (v dialogu tisku → „Uložit jako PDF")
 // ---------------------------------------------------------------------------
 function printReport() {
@@ -1337,11 +1691,10 @@ function printReport() {
     '<div class="p-ident">' +
       "<div><span class=\"k\">Žák:</span> <b>" + escapeHtml(s.name) + "</b></div>" +
       "<div><span class=\"k\">Datum testu:</span> " + fmtDateCz(test.date) + "</div>" +
-      "<div><span class=\"k\">Škola:</span> " + escapeHtml(s.school || test.school || "—") + "</div>" +
-      "<div><span class=\"k\">Výsledek:</span> <b>" + t.pts + " / " + t.max + " b. (" + t.pct + " %)</b></div>" +
       "<div><span class=\"k\">Třída / ročník:</span> " + escapeHtml(s.grade || test.grade || "—") + "</div>" +
+      "<div><span class=\"k\">Výsledek:</span> <b>" + t.pts + " / " + t.max + " b. (" + t.pct + " %)</b></div>" +
+      (lectorsText(s) ? "<div><span class=\"k\">Lektoři:</span> " + escapeHtml(lectorsText(s)) + "</div>" : "<div></div>") +
       "<div><span class=\"k\">Hodnocení:</span> " + escapeHtml(overallAssessment(t.pct)) + "</div>" +
-      (s.lector_name ? "<div><span class=\"k\">Lektor/ka:</span> " + escapeHtml(s.lector_name) + "</div>" : "") +
     "</div>" +
     resultHtml(test, ev, plan, { trend, tisk: true }) +
     '<div class="p-foot">' +
@@ -1368,6 +1721,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   }
   state.role = ["admin", "auditor"].includes(me.role) ? me.role : "lektor";
   state.userName = me.name || "";
+  state.userId = me.id || null;
   $("mainBox").classList.remove("hidden");
   $("diagLogout").onclick = () => pageLogout($("diagLogout"));
 
@@ -1378,7 +1732,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   const rb = $("roleBadge");
   const ROLE_CZ = { admin: "administrátor", auditor: "auditor", lektor: "lektor" };
   rb.textContent = state.userName + " · " + ROLE_CZ[state.role] +
-    (isStaff() ? " (zadává testy)" : " (jen čtení)");
+    (isStaff() ? " (zadává testy)" : " (testy jen čte, zapisuje hodnocení)");
   rb.classList.add("admin");
 
   $("newStudentBtn").classList.toggle("hidden", !isStaff());
@@ -1401,7 +1755,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     console.error("Materiály se nepodařilo načíst:", e);
     state.materials = [];
   }
-  $("materialsBtn").onclick = () => openMaterials(state.subject, null);
+  $("materialsBtn").onclick = () => openMaterials(SUBJECTS[state.subject] ? state.subject : "cestina", null);
   $("matClose").onclick = closeMaterials;
   $("matSave").onclick = saveMaterial;
   $("matModal").onclick = (e) => { if (e.target.id === "matModal") closeMaterials(); };
@@ -1431,9 +1785,14 @@ window.addEventListener("DOMContentLoaded", async () => {
   });
 
   try {
-    const [students, tests] = await Promise.all([Store.listStudents(), Store.listTests()]);
+    // Lektoři z rozvrhu jsou jen doplněk – bez nich (nespuštěná migrace) stránka jede dál.
+    const [students, tests, lectors] = await Promise.all([
+      Store.listStudents(), Store.listTests(),
+      Store.listStudentLectors().catch((e) => { console.error("Lektoři z rozvrhu se nenačetli:", e); return []; }),
+    ]);
     state.students = students;
     state.tests = tests;
+    state.lectors = buildLectors(lectors);
   } catch (e) {
     console.error(e);
     alert("Načtení dat selhalo: " + (e.message || e));

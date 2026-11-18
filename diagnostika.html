@@ -10,7 +10,7 @@
        Počítače se to netýká, prohlížeč na desktopu značku ignoruje. -->
   <meta name="viewport" content="width=1200" />
   <title>Diagnostika – PoraDys</title>
-  <link rel="stylesheet" href="styles.css?v=60" />
+  <link rel="stylesheet" href="styles.css?v=61" />
   <style>
     /* Styly jen pro stránku diagnostiky */
     .diag-wrap { max-width: 1180px; margin: 0 auto; padding: 14px 20px 60px; }
@@ -55,7 +55,7 @@
     .diag-table tbody tr:hover { background: #f6f8fc; }
     .diag-table .former td { color: #999; }
     .diag-table col.c-name { width: 22%; }
-    .diag-table col.c-school { width: 24%; }
+    .diag-table col.c-lect { width: 24%; }
     .diag-table col.c-grade { width: 15%; }
     .diag-table col.c-subj { width: 12%; }
     .diag-table col.c-cnt { width: 9%; }
@@ -224,6 +224,45 @@
     .plan-table td:first-child, .plan-table th:first-child { width: 48px; }
     .plan-table td:nth-child(2), .plan-table th:nth-child(2) { width: 32%; }
 
+    /* ---------- Průběžné hodnocení ---------- */
+    .eval-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .eval-form { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+    .eval-form input[type="month"], .eval-form input[type="text"] { border: 1px solid var(--line-strong); border-radius: 5px; padding: 7px 9px; font-size: 13.5px; }
+    .eval-crit { margin: 10px 0; }
+    .eval-crit-name { font-size: 13px; margin-bottom: 5px; }
+    .grade-pick { display: flex; gap: 6px; }
+    .grade-pick label { cursor: pointer; }
+    .grade-pick input { position: absolute; opacity: 0; pointer-events: none; }
+    .grade-pick span {
+      display: inline-block; width: 38px; height: 34px; line-height: 32px; text-align: center;
+      border: 1px solid var(--line-strong); border-radius: 6px; background: #fff; font-weight: 700; font-size: 15px;
+    }
+    .grade-pick input:checked + span { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .grade-pick input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .int-pick { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
+    .int-pick label { cursor: pointer; display: flex; gap: 7px; align-items: center; }
+    .eval-crit textarea { width: 100%; border: 1px solid var(--line-strong); border-radius: 5px; padding: 7px 9px; font-size: 13px; font-family: inherit; resize: vertical; }
+    .eval-item { border-bottom: 1px solid var(--line); padding: 9px 0; }
+    .eval-item:last-child { border-bottom: none; }
+    .eval-item-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; font-size: 13px; }
+    .eval-item-head .eval-del { margin-left: auto; padding: 3px 9px; font-size: 12px; }
+    .eval-grades { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 6px; font-size: 12.5px; }
+    .eval-grade .k { color: var(--muted); }
+    .eval-grade .lvl { font-size: 12px; min-width: 22px; text-align: center; }
+    .eval-int { margin-top: 6px; }
+    .eval-comment { margin-top: 6px; font-size: 12.5px; background: #f7f8fa; border-left: 3px solid var(--line-strong); padding: 6px 9px; white-space: pre-wrap; }
+    .eval-progress .chart-box { max-width: 520px; }
+    .eval-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; margin-top: 4px; }
+    .eval-legend .dot, .eval-stats .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .eval-stats { border-collapse: collapse; font-size: 12.5px; margin-top: 12px; min-width: 420px; }
+    .eval-stats th, .eval-stats td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); }
+    .eval-stats th { color: var(--muted); font-size: 11px; font-weight: 600; }
+    .eval-stats .num { text-align: right; font-variant-numeric: tabular-nums; padding-right: 16px; }
+    .eval-stats tr.avg td { font-weight: 700; }
+    .eval-stats .tr.up { color: #2e7d32; font-weight: 600; }
+    .eval-stats .tr.down { color: #c62828; font-weight: 600; }
+    .eval-stats .tr.same { color: var(--muted); }
+
     /* ---------- Modal: nový žák ---------- */
     .diag-modal { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; z-index: 60; }
     .diag-modal .box { background: #fff; border-radius: 10px; padding: 20px 22px; width: 460px; max-width: 92vw; }
@@ -383,6 +422,8 @@
       .batch-pick input,
       .form-head input,
       .score-row input,
+      .eval-form input[type="text"],
+      .eval-crit textarea,
       .diag-modal .field input { font-size: 16px; }
     }
   </style>
@@ -413,7 +454,7 @@
         diagnostických testů, graf a doporučenou přípravu k vytištění pro rodiče.
       </p>
       <div class="diag-controls">
-        <input type="text" id="dSearch" placeholder="Hledat žáka – jméno, škola, třída…" autofocus />
+        <input type="text" id="dSearch" placeholder="Hledat žáka – jméno, lektor, třída…" autofocus />
         <label><input type="checkbox" id="dShowFormer" /> zobrazit i bývalé</label>
         <label><input type="checkbox" id="dOnlyTested" /> jen s testem</label>
         <button id="batchBtn" class="btn primary hidden" title="Zadávání testů jednoho po druhém jen z klávesnice">📝 Zadávat testy</button>
@@ -424,12 +465,12 @@
       <div class="diag-table-wrap">
         <table class="diag-table">
           <colgroup>
-            <col class="c-name" /><col class="c-school" /><col class="c-grade" />
+            <col class="c-name" /><col class="c-lect" /><col class="c-grade" />
             <col class="c-subj" /><col class="c-cnt" /><col class="c-last" />
           </colgroup>
           <thead>
             <tr>
-              <th>Žák</th><th>Škola</th><th>Třída / ročník</th>
+              <th>Žák</th><th>Lektoři</th><th>Třída / ročník</th>
               <th>Předměty</th><th class="num">Testů</th><th>Poslední test</th>
             </tr>
           </thead>
@@ -448,6 +489,7 @@
       <div id="testStrip" class="diag-card no-print"></div>
       <div id="newTestCard" class="diag-card hidden no-print"></div>
       <div id="testDetail"></div>
+      <div id="evalView" class="hidden"></div>
     </section>
 
     <!-- ============ HROMADNÉ ZADÁVÁNÍ TESTŮ (admin) ============ -->
@@ -499,7 +541,6 @@
     <div class="box">
       <h2>Nový žák</h2>
       <div class="field"><label>Jméno a příjmení *</label><input type="text" id="nsName" placeholder="Např. Novák Petr" /></div>
-      <div class="field"><label>Škola</label><input type="text" id="nsSchool" placeholder="Např. ZŠ Norská, Kladno" /></div>
       <div class="field"><label>Třída / ročník</label><input type="text" id="nsGrade" placeholder="Např. 9. třída" /></div>
       <div class="field"><label>Kategorie</label><input type="text" id="nsCategory" placeholder="ZŠ / SŠ…" /></div>
       <div class="field"><label>Telefon</label><input type="text" id="nsPhone" /></div>
@@ -565,8 +606,8 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- ?v=N musí být stejné ve všech třech stránkách – viz index.html -->
-  <script src="config.js?v=60"></script>
-  <script src="spolecne.js?v=60"></script>
-  <script src="diagnostika.js?v=60"></script>
+  <script src="config.js?v=61"></script>
+  <script src="spolecne.js?v=61"></script>
+  <script src="diagnostika.js?v=61"></script>
 </body>
 </html>
