@@ -116,7 +116,8 @@ function visibleRows() {
 
 // Souhrny peněz podle způsobu platby (kolik klientů + kolik Kč).
 // Kliknutím na kartu se pod ní rozbalí seznam klientů, kteří tak platí –
-// jen aktivních, bývalí do rozpisu nepatří.
+// stejných, ze kterých je součet na kartě (hledání, „zobrazit i bývalé"),
+// jinak by se číslo na kartě a v rozpisu rozcházelo.
 let openMethod = null; // rozkliknutý způsob platby (null = nic)
 
 function czkFmt(n) { return Math.round(n).toLocaleString("cs-CZ") + " Kč"; }
@@ -126,10 +127,6 @@ function czkFmt(n) { return Math.round(n).toLocaleString("cs-CZ") + " Kč"; }
 // o jednu cenu sníží. Klient, který jede na dluh, ji snižuje taky.
 function owedCzk(r) { return Number(r.balance_hours || 0) * Number(r.price_hour || 0); }
 function clientWord(n) { return plural(n, "klient", "klienti", "klientů"); }
-// „1 aktivní klient" / „3 aktivní klienti" / „7 aktivních klientů"
-function activeClients(n) {
-  return n + " " + plural(n, "aktivní", "aktivní", "aktivních") + " " + clientWord(n);
-}
 
 function renderMoney() {
   const vis = visibleRows();
@@ -167,23 +164,22 @@ function renderMoney() {
   renderMethodDetail();
 }
 
-// Rozpis klientů pod kartami – jen aktivní, seřazení podle jména.
+// Rozpis klientů pod kartami, seřazení podle jména.
 function renderMethodDetail() {
   const box = $("ktMethodDetail");
   if (!openMethod) { box.innerHTML = ""; box.classList.add("hidden"); return; }
 
-  const list = rows
-    .filter((r) => r.status !== "former")
+  const list = visibleRows()
     .filter((r) => (r.payment_method || "(neuvedeno)") === openMethod)
     .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "cs"));
 
   const sumCzk = list.reduce((s, r) => s + owedCzk(r), 0);
   let html = '<div class="md-head"><b>' + escapeHtml(openMethod) + "</b> · " +
-    activeClients(list.length) + " · zaplaceno " + czkFmt(sumCzk) +
+    list.length + " " + clientWord(list.length) + " · zaplaceno " + czkFmt(sumCzk) +
     '<button id="mdClose">Zavřít</button></div>';
 
   if (!list.length) {
-    html += '<div style="font-size:12.5px;color:#999;padding:6px 2px;">Tímto způsobem teď neplatí žádný aktivní klient.</div>';
+    html += '<div style="font-size:12.5px;color:#999;padding:6px 2px;">Tímto způsobem teď neplatí žádný z vybraných klientů.</div>';
   } else {
     html += '<table class="md-table"><tr><th>Klient</th><th>Telefon</th><th>Předměty</th><th>Lektor/ka</th>' +
       '<th class="num">Zaplaceno</th><th class="num">Zůstatek h</th><th></th></tr>' +
