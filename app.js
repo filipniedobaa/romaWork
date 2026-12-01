@@ -598,13 +598,13 @@ function matchesMode(l) {
 // svislého rolování. Na malých displejích má spodní mez (radši malý scroll
 // než nečitelně nízké bloky); CFG.HOUR_HEIGHT je záloha, když nejde změřit.
 // Rozměry buňky lekce – MUSÍ sedět s .event ve styles.css.
-// 13 + 13 + 11 + 11 = 48 px na čtyři povinné řádky (příjmení, jméno, lektor,
-// předmět) + 4 px padding + 2 px rámeček.
-const EV_LINE_H = 11;   // výška jednoho řádku s poznámkou
-const EV_MIN_H = 54;    // blok, do kterého se vejdou všechny čtyři řádky
+// 10 + 12 + 12 + 10 + 10 = 54 px na pět povinných řádků (čas, příjmení,
+// jméno, lektor, předmět) + 2 px padding + 2 px rámeček.
+const EV_LINE_H = 10;   // výška jednoho řádku s poznámkou
+const EV_MIN_H = 58;    // blok, do kterého se vejde všech pět řádků
 
-// Dno pro výšku hodiny: do HODINOVÉ lekce se musí vejít všechny čtyři
-// povinné řádky. Když se den přestane vejít na obrazovku, radši ať se roluje
+// Dno pro výšku hodiny: do HODINOVÉ lekce se musí vejít všech pět
+// povinných řádků. Když se den přestane vejít na obrazovku, radši ať se roluje
 // svisle, než aby se z buňky ztratilo jméno žáka nebo lektor.
 //
 // Dřív se dno počítalo podle NEJKRATŠÍ lekce dne, takže jediná půlhodinová
@@ -923,7 +923,7 @@ function buildEvent(l, room) {
   // Lekce kratší než hodina se do mřížky stavěné na hodinové lekce
   // nevejde celá – blok se zhustí (viz níž), mřížka se kvůli ní nenatahuje.
   const compact = height < EV_MIN_H;
-  // Vnitřní výška zhuštěného bloku: bez rámečku (2 px) a paddingu (2 px).
+  // Vnitřní výška bloku: bez rámečku (2 px) a paddingu (2 px).
   const inner = height - 4;
   const tiny = compact && inner < 11; // čtvrthodinovka – jen jméno, drobně
   const extra = isLesson(l) && l.lesson_type === "extra";
@@ -950,32 +950,42 @@ function buildEvent(l, room) {
     if (fg !== "#fff") ev.style.textShadow = "none";
   }
 
-  // Pevné pořadí řádků: příjmení / jméno / lektor / předmět / poznámka.
-  // U hodinové a delší lekce jsou první čtyři VŽDY vidět – výška hodiny se
-  // dopočítává tak, aby se do hodinové lekce vešly (requiredHourHeight).
+  // Pevné pořadí řádků: čas od–do / příjmení / jméno / lektor / předmět /
+  // poznámka. U hodinové a delší lekce je prvních pět VŽDY vidět – výška
+  // hodiny se dopočítává tak, aby se do hodinové lekce vešly (requiredHourHeight).
   // Poznámka je jediná, co se zahodí, když na ni nezbude místo; celá je pak
   // v tooltipu a v detailu. Prázdné řádky se nevykreslují, ať nezůstává díra
   // (žák bez křestního jména, lekce bez lektora). Ročník a telefon jsou
   // v detailu lekce.
   //
-  // Kratší lekce se zhustí podle toho, kolik místa má:
-  //   45 min  – příjmení / jméno / lektor · předmět
-  //   30 min  – příjmení a jméno na jednom řádku / lektor · předmět
-  //   15 min  – jen jméno, drobným písmem
+  // Kratší lekce se zhustí podle toho, kolik místa má (prahy v px sedí
+  // s výškami řádků .event.compact ve styles.css):
+  //   50+ – čas / příjmení / jméno / lektor / předmět
+  //   39+ – čas / příjmení a jméno na jednom řádku / lektor / předmět
+  //   30+ – čas / příjmení a jméno / lektor · předmět
+  //   21+ – příjmení a jméno / lektor · předmět
+  //   méně – jen jméno, drobným písmem
   // Všechno ostatní je v tooltipu a v detailu lekce.
   const noteFits = height >= EV_MIN_H + EV_LINE_H;
   const row = (cls, txt) => (txt ? '<div class="' + cls + '">' + escapeHtml(txt) + "</div>" : "");
   const lecSubj = [l.lector_name || "", subject].filter(Boolean).join(" · ");
   const fullName = group ? who.last : [who.last, who.first].filter(Boolean).join(" ");
+  const time = row("e-time", fmtTime(l.starts_at) + "–" + fmtTime(l.ends_at));
   if (!compact) {
     ev.innerHTML =
+      time +
       row("e-last", who.last) +
       row("e-first", who.first) +
       row("e-lector", l.lector_name || "") +
       row("e-subject", subject) +
       (note && noteFits ? row("e-note", note) : "");
-  } else if (inner >= 32) {
-    ev.innerHTML = row("e-last", who.last) + row("e-first", who.first) + row("e-lector", lecSubj);
+  } else if (inner >= 50) {
+    ev.innerHTML = time + row("e-last", who.last) + row("e-first", who.first) +
+      row("e-lector", l.lector_name || "") + row("e-subject", subject);
+  } else if (inner >= 39) {
+    ev.innerHTML = time + row("e-last", fullName) + row("e-lector", l.lector_name || "") + row("e-subject", subject);
+  } else if (inner >= 30) {
+    ev.innerHTML = time + row("e-last", fullName) + row("e-lector", lecSubj);
   } else if (inner >= 21) {
     ev.innerHTML = row("e-last", fullName) + row("e-lector", lecSubj);
   } else {

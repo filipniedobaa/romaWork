@@ -286,7 +286,8 @@ body.app-schedule .day-scroll { max-height: none; }
   right: 2px;
   border-radius: 4px;
   color: #fff;
-  padding: 2px 6px;
+  /* Úzký okraj – ve sloupci je málo místa a každý pixel šířky je znak navíc. */
+  padding: 1px 4px;
   font-size: 11px;
   line-height: 1.15;
   overflow: hidden;
@@ -307,27 +308,28 @@ body.app-schedule .day-scroll { max-height: none; }
   /* zadne "..." – tri tecky by sezraly misto pro dalsi dva znaky textu */
   text-overflow: clip;
 }
-/* Pevné pořadí řádků v buňce: příjmení / jméno / lektor / předmět / poznámka.
-   Výšky řádků jsou natvrdo v pixelech, protože z nich JS počítá, jak vysoká
-   musí být hodina, aby se první čtyři řádky vešly vždycky (EV_MIN_H v app.js).
-   Když se tyhle hodnoty změní, musí se změnit i tam. */
-.event .e-last  { font-weight: 700; font-size: 11.5px; line-height: 13px; }
-.event .e-first { font-weight: 700; font-size: 11.5px; line-height: 13px; }
+/* Pevné pořadí řádků v buňce: čas / příjmení / jméno / lektor / předmět /
+   poznámka. Výšky řádků jsou natvrdo v pixelech, protože z nich JS počítá,
+   jak vysoká musí být hodina, aby se prvních pět řádků vešlo vždycky
+   (EV_MIN_H v app.js). Když se tyhle hodnoty změní, musí se změnit i tam. */
+.event .e-time  { font-size: 9px; line-height: 10px; opacity: 0.9; font-variant-numeric: tabular-nums; }
+.event .e-last  { font-weight: 700; font-size: 11px; line-height: 12px; }
+.event .e-first { font-weight: 700; font-size: 11px; line-height: 12px; }
 .event .e-lector,
-.event .e-subject { font-size: 10px; line-height: 11px; opacity: 0.95; }
+.event .e-subject { font-size: 9.5px; line-height: 10px; opacity: 0.95; }
 /* Poznámka je jediný nepovinný řádek – vykreslí se, jen když na ni zbude
    místo. Celá je vždycky v tooltipu a v detailu lekce. */
-.event .e-note { font-size: 10px; line-height: 11px; opacity: 0.88; font-style: italic; }
+.event .e-note { font-size: 9.5px; line-height: 10px; opacity: 0.88; font-style: italic; }
 
 /* Lekce kratší než hodina. Mřížka je stavěná na hodinové lekce a kvůli
    kratší se nenatahuje, takže blok se zhustí – buildEvent v app.js vybere
-   řádky podle místa (výšky řádků tady musí sedět s tamními prahy 32/21/11 px).
+   řádky podle místa (výšky řádků tady musí sedět s tamními prahy 50/39/30/21/11 px).
    Čtvrthodinovka (.tiny) ukáže jen jméno drobným písmem. */
-.event.compact { padding: 1px 4px; }
+.event.compact .e-time { font-size: 8.5px; line-height: 9px; }
 .event.compact .e-last,
 .event.compact .e-first { font-size: 10.5px; line-height: 11px; }
 .event.compact .e-lector,
-.event.compact .e-subject { font-size: 9px; line-height: 10px; }
+.event.compact .e-subject { font-size: 9px; line-height: 9.5px; }
 .event.tiny { padding: 0 3px; }
 .event.tiny .e-last { font-size: 8.5px; line-height: 9px; }
 
