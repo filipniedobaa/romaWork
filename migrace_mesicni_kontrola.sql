@@ -233,6 +233,97 @@ end $$;
 revoke all     on function public.resync_month(date) from public, anon;
 grant  execute on function public.resync_month(date) to authenticated;
 
+-- Vyúčtování klientů: jeden řádek = jeden klient. Zaplaceno, odučeno (celkem
+-- i po měsících), zůstatek, nepotvrzené a naplánované hodiny a podklady pro
+-- upozornění (chybí cena, platby za jinou cenu, podobné jméno jiné karty…).
+create or replace function public.clients_check()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare vysledek jsonb;
+begin
+  if not public.is_admin() then
+    raise exception 'Vyúčtování klientů smí jen administrátor.';
+  end if;
+  with
+  st as (
+    select s.*,
+           lower(translate(trim(s.name), 'áäčďéěëíňóöřšťúůüýžÁÄČĎÉĚËÍŇÓÖŘŠŤÚŮÜÝŽ', 'aacdeeeinoorstuuuyzAACDEEEINOORSTUUUYZ')) as nk
+      from students s
+  ),
+  p as (
+    select student_id,
+           sum(hours_credit) as paid_h,
+           sum(amount_czk)   as paid_czk,
+           count(*)          as pays,
+           -- platby s penězi (bez převodů a počátečních zůstatků za 0 Kč)
+           sum(hours_credit) filter (where amount_czk > 0 and hours_credit > 0) as real_h,
+           sum(amount_czk)   filter (where amount_czk > 0 and hours_credit > 0) as real_czk,
+           count(*) filter (where amount_czk = 0) as zero_pays,
+           max(paid_at) as last_paid
+      from payments group by student_id
+  ),
+  c as (
+    select student_id, sum(h) as used_h, max(last_d) as last_lesson,
+           jsonb_object_agg(m, h) as months
+      from (select student_id, to_char(lesson_date, 'YYYY-MM') as m, sum(hours) as h, max(lesson_date) as last_d
+              from credit_log group by 1, 2) x
+     group by student_id
+  ),
+  l as (
+    select a.student_id,
+           coalesce(sum(round((extract(epoch from (x.ends_at - x.starts_at)) / 3600.0)::numeric, 2))
+             filter (where not x.done and x.status not in ('cancelled', 'no_show') and x.ends_at < now()), 0) as unconf_h,
+           coalesce(sum(round((extract(epoch from (x.ends_at - x.starts_at)) / 3600.0)::numeric, 2))
+             filter (where not x.done and x.status not in ('cancelled', 'no_show') and x.ends_at >= now()), 0) as future_h,
+           coalesce(sum(round((extract(epoch from (x.ends_at - x.starts_at)) / 3600.0)::numeric, 2))
+             filter (where x.done), 0) as sched_done_h
+      from attendance a join lessons x on x.id = a.lesson_id and x.kind = 'lesson'
+     group by a.student_id
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'name', st.name,
+      'status', st.status,
+      'phone', st.phone,
+      'price', st.price_hour,
+      'method', st.payment_method,
+      'paid_h', coalesce(p.paid_h, 0),
+      'paid_czk', coalesce(p.paid_czk, 0),
+      'real_h', coalesce(p.real_h, 0),
+      'real_czk', coalesce(p.real_czk, 0),
+      'zero_pays', coalesce(p.zero_pays, 0),
+      'pays', coalesce(p.pays, 0),
+      'last_paid', p.last_paid,
+      'used_h', coalesce(c.used_h, 0),
+      'sched_done_h', coalesce(l.sched_done_h, 0),
+      'last_lesson', c.last_lesson,
+      'months', coalesce(c.months, '{}'::jsonb),
+      'unconf_h', coalesce(l.unconf_h, 0),
+      'future_h', coalesce(l.future_h, 0),
+      -- jiná karta se stejným příjmením a podobným křestním jménem
+      -- (Rýva Max / Rýva Maxmilián) – možná tentýž člověk na dvou kartách
+      'similar', (select string_agg(o.name, ', ')
+                    from st o
+                   where o.id <> st.id
+                     and split_part(o.nk, ' ', 1) = split_part(st.nk, ' ', 1)
+                     and split_part(o.nk, ' ', 2) <> '' and split_part(st.nk, ' ', 2) <> ''
+                     and (left(split_part(o.nk, ' ', 2), 3) = left(split_part(st.nk, ' ', 2), 3)))
+    ) order by st.name), '[]'::jsonb)
+  from st
+  left join p on p.student_id = st.id
+  left join c on c.student_id = st.id
+  left join l on l.student_id = st.id
+  where p.student_id is not null or c.student_id is not null or l.student_id is not null or st.status = 'active'
+  into vysledek;
+  return vysledek;
+end $$;
+
+revoke all     on function public.clients_check() from public, anon;
+grant  execute on function public.clients_check() to authenticated;
+
 notify pgrst, 'reload schema';
 
 select 'Hotovo. Měsíční kontrola je připravená.' as vysledek;

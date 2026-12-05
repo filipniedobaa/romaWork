@@ -224,7 +224,155 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   $("mPrev").onclick = () => { month = new Date(month.getFullYear(), month.getMonth() - 1, 1); load(); };
   $("mNext").onclick = () => { month = new Date(month.getFullYear(), month.getMonth() + 1, 1); load(); };
-  $("reloadBtn").onclick = load;
-  $("csvBtn").onclick = exportCsv;
+  $("reloadBtn").onclick = () => (mode === "clients" ? loadClients() : load());
+  $("csvBtn").onclick = () => (mode === "clients" ? exportClientsCsv() : exportCsv());
+  $("tabMonth").onclick = () => setMode("month");
+  $("tabClients").onclick = () => setMode("clients");
+  $("cSearch").addEventListener("input", renderClients);
+  $("cOnly").addEventListener("change", renderClients);
+  $("cFormer").addEventListener("change", renderClients);
   await load();
 });
+
+// ===========================================================================
+// Záložka Klienti: vyúčtování každého klienta zvlášť (funkce clients_check).
+// Zaplaceno, odučeno, zůstatek v hodinách i v korunách (cena z karty), rozpis
+// odučených hodin po měsících a upozornění, kde něco nesedí.
+// ===========================================================================
+let mode = "month";
+let clients = null;
+
+function setMode(m) {
+  mode = m;
+  $("tabMonth").classList.toggle("on", m === "month");
+  $("tabClients").classList.toggle("on", m === "clients");
+  $("monthNav").classList.toggle("hidden", m !== "month");
+  ["cSearch", "cOnlyLbl", "cFormerLbl"].forEach((id) => $(id).classList.toggle("hidden", m !== "clients"));
+  if (m === "clients") { if (clients) renderClients(); else loadClients(); }
+  else if (data) render(); else load();
+}
+
+async function loadClients() {
+  $("content").innerHTML = '<div class="kc-loading">Počítám vyúčtování všech klientů…</div>';
+  try {
+    clients = await rpc("clients_check", {});
+    renderClients();
+  } catch (e) {
+    clients = null;
+    $("content").innerHTML = '<div class="kc-loading" style="color:#c62828">Vyúčtování se nepodařilo načíst: ' + escapeHtml(e.message || e) + "</div>";
+  }
+}
+
+// Upozornění u klienta. bad = chyba v datech, kterou je potřeba opravit;
+// info = jen pro přehled (nepočítá se do „jen s upozorněním").
+function clientFlags(r) {
+  const f = [];
+  const price = n(r.price), bal = n(r.paid_h) - n(r.used_h);
+  if (!same(r.used_h, r.sched_done_h)) f.push({ bad: true, t: "stržený kredit " + h2(r.used_h) + " h nesedí s rozvrhem " + h2(r.sched_done_h) + " h" });
+  if (r.similar) f.push({ bad: true, t: "možná dvojí karta – podobné jméno: " + r.similar });
+  if (r.status === "former" && n(r.future_h) > 0) f.push({ bad: true, t: "vedený jako bývalý, ale má v rozvrhu naplánováno " + h2(r.future_h) + " h" });
+  if (n(r.used_h) > 0 && !price) f.push({ bad: true, t: "chybí cena za hodinu" });
+  if (n(r.used_h) > 0 && !n(r.pays)) f.push({ bad: true, t: "odučeno bez jediné platby" });
+  if (bal < 0) f.push({ t: "dluží " + h2(-bal) + " h" + (price ? " (" + czk(-bal * price) + ")" : "") });
+  if (n(r.unconf_h) > 0) f.push({ t: "proběhlé nepotvrzené lekce " + h2(r.unconf_h) + " h (nestrženo)" });
+  if (n(r.real_h) > 0 && price && Math.abs(n(r.real_czk) / n(r.real_h) - price) > 1) {
+    f.push({ t: "platil po " + Math.round(n(r.real_czk) / n(r.real_h)) + " Kč/h, v kartě je " + price + " Kč/h" });
+  }
+  if (n(r.zero_pays)) f.push({ info: true, t: n(r.zero_pays) + "× platba bez částky (převod / počáteční zůstatek)" });
+  return f;
+}
+
+function visibleClients() {
+  const q = $("cSearch").value.trim().toLowerCase();
+  return (clients || []).filter((r) =>
+    ($("cFormer").checked || r.status !== "former" || clientFlags(r).some((f) => f.bad)) &&
+    (!q || String(r.name).toLowerCase().includes(q)) &&
+    (!$("cOnly").checked || clientFlags(r).some((f) => !f.info)));
+}
+
+function clientMoney(r) {
+  const price = n(r.price), bal = n(r.paid_h) - n(r.used_h);
+  return { price, bal, usedCzk: n(r.used_h) * price, balCzk: bal * price };
+}
+
+function renderClients() {
+  if (!clients) return;
+  const all = clients;
+  const rows = visibleClients();
+  const bad = all.filter((r) => clientFlags(r).some((f) => f.bad));
+  const credOk = all.every((r) => same(r.used_h, r.sched_done_h));
+  const T = { paidH: 0, paidCzk: 0, usedH: 0, usedCzk: 0, owe: 0, debt: 0, unconf: 0, fut: 0 };
+  all.forEach((r) => {
+    const m = clientMoney(r);
+    T.paidH += n(r.paid_h); T.paidCzk += n(r.paid_czk); T.usedH += n(r.used_h); T.usedCzk += m.usedCzk;
+    if (m.balCzk > 0) T.owe += m.balCzk; else T.debt -= m.balCzk;
+    T.unconf += n(r.unconf_h); T.fut += n(r.future_h);
+  });
+
+  let h = '<div class="kc-checks">';
+  h += credOk
+    ? check("ok", "U všech " + all.length + " klientů sedí stržený kredit přesně s odučenými lekcemi v rozvrhu.")
+    : check("bad", "U některých klientů stržený kredit nesedí s rozvrhem – jsou označení červeně.", "Spraví to „Opravit podle rozvrhu“ v záložce Měsíc.");
+  h += bad.length
+    ? check("bad", "<b>" + bad.length + " " + plural(bad.length, "klient má", "klienti mají", "klientů má") + " chybu v datech</b> (dvojí karta, chybí cena, odučeno bez platby…).",
+        "Zaškrtněte „jen s upozorněním“ – červené položky je potřeba opravit v kartotéce nebo v rozvrhu.")
+    : check("ok", "Žádné chyby v kartách klientů.");
+  h += T.unconf
+    ? check("warn", "Proběhlé, ale nepotvrzené lekce: " + h2(T.unconf) + " h – klientům se zatím nestrhly.", "Potvrdit je jde v záložce Měsíc.")
+    : check("ok", "Všechny proběhlé lekce jsou potvrzené.");
+  h += "</div>";
+
+  h += '<div class="kc-cards">' +
+    '<div class="kc-card"><div class="k">Zaplaceno celkem</div><div class="v">' + czk(T.paidCzk) + '</div><div class="s">' + h2(T.paidH) + " h kreditu</div></div>" +
+    '<div class="kc-card"><div class="k">Odučeno celkem</div><div class="v">' + h2(T.usedH) + ' h</div><div class="s">v hodnotě ' + czk(T.usedCzk) + " (cena z karty)</div></div>" +
+    '<div class="kc-card"><div class="k">Dlužíme klientům</div><div class="v">' + czk(T.owe) + '</div><div class="s">zaplacené, zatím neodučené hodiny</div></div>' +
+    '<div class="kc-card"><div class="k">Klienti dluží nám</div><div class="v">' + czk(T.debt) + '</div><div class="s">odučeno víc, než zaplatili</div></div>' +
+    "</div>";
+
+  h += '<div class="kc-h">Klienti (' + rows.length + ")</div>";
+  h += '<p class="kc-note">Zůstatek = zaplacené hodiny − odučené hodiny. Koruny = hodiny × cena z karty klienta. ' +
+    "Odučené hodiny jsou jen potvrzené lekce z rozvrhu, nepotvrzené a naplánované jsou zvlášť.</p>";
+  h += '<table class="kc-table"><tr><th>Klient</th><th class="num">Kč/h</th><th class="num">Zaplaceno h</th><th class="num">Zaplaceno Kč</th>' +
+    '<th class="num">Odučeno h</th><th class="num">Odučeno Kč</th><th class="num">Zůstatek h</th><th class="num">Zůstatek Kč</th>' +
+    '<th class="num">Nepotvrz. h</th><th class="num">Naplán. h</th><th>Upozornění</th></tr>';
+  rows.forEach((r) => {
+    const m = clientMoney(r);
+    const fl = clientFlags(r);
+    h += "<tr><td>" + escapeHtml(r.name) + (r.status === "former" ? ' <span style="color:#999">(bývalý)</span>' : "") + "</td>" +
+      '<td class="num">' + (m.price ? h2(m.price) : '<span style="color:#c62828">chybí</span>') + "</td>" +
+      '<td class="num">' + h2(r.paid_h) + '</td><td class="num">' + czk(r.paid_czk) + "</td>" +
+      '<td class="num">' + h2(r.used_h) + '</td><td class="num">' + czk(m.usedCzk) + "</td>" +
+      '<td class="num' + (m.bal < 0 ? " neg" : "") + '">' + h2(m.bal) + '</td><td class="num' + (m.bal < 0 ? " neg" : "") + '">' + czk(m.balCzk) + "</td>" +
+      '<td class="num">' + (n(r.unconf_h) ? h2(r.unconf_h) : "") + '</td><td class="num">' + (n(r.future_h) ? h2(r.future_h) : "") + "</td>" +
+      '<td class="flags">' + fl.map((f) => f.bad ? '<span class="bad">' + escapeHtml(f.t) + "</span>" : escapeHtml(f.t)).join("<br>") + "</td></tr>";
+  });
+  h += "</table>";
+  $("content").innerHTML = h;
+}
+
+// Excel: řádek = klient, sloupce s penězi + odučené hodiny po jednotlivých měsících.
+function exportClientsCsv() {
+  if (!clients) return;
+  const rows = visibleClients();
+  const months = [...new Set(rows.flatMap((r) => Object.keys(r.months || {})))].sort();
+  const mLabel = (k) => { const [y, m] = k.split("-").map(Number); return "Odučeno h – " + MONTHS[m - 1] + " " + y; };
+  const lines = [["Klient", "Stav", "Telefon", "Způsob platby", "Cena Kč/h", "Zaplaceno h", "Zaplaceno Kč", "Odučeno h", "Odučeno Kč",
+    "Zůstatek h", "Zůstatek Kč", "Nepotvrzeno h", "Naplánováno h", "Poslední platba", "Poslední lekce",
+    ...months.map(mLabel), "Upozornění"]];
+  rows.forEach((r) => {
+    const m = clientMoney(r);
+    lines.push([r.name, r.status === "former" ? "bývalý" : "aktivní", r.phone || "", r.method || "", m.price || "",
+      csvH(r.paid_h), Math.round(n(r.paid_czk)), csvH(r.used_h), Math.round(m.usedCzk), csvH(m.bal), Math.round(m.balCzk),
+      csvH(r.unconf_h), csvH(r.future_h), r.last_paid ? fmtDateCz(r.last_paid) : "", r.last_lesson ? fmtDateCz(r.last_lesson) : "",
+      ...months.map((k) => csvH((r.months || {})[k] || 0)),
+      clientFlags(r).map((f) => f.t).join("; ")]);
+  });
+  const sum = (f) => rows.reduce((a, r) => a + f(r), 0);
+  lines.push([], ["Celkem", "", "", "", "", csvH(sum((r) => n(r.paid_h))), Math.round(sum((r) => n(r.paid_czk))),
+    csvH(sum((r) => n(r.used_h))), Math.round(sum((r) => clientMoney(r).usedCzk)),
+    csvH(sum((r) => clientMoney(r).bal)), Math.round(sum((r) => clientMoney(r).balCzk)),
+    csvH(sum((r) => n(r.unconf_h))), csvH(sum((r) => n(r.future_h))), "", "",
+    ...months.map((k) => csvH(sum((r) => n((r.months || {})[k])))), ""]);
+  const d = new Date();
+  downloadCsv("vyuctovani-klientu-" + d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0") + ".csv", lines);
+}
