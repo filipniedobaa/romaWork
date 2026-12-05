@@ -12,7 +12,8 @@
 // migrace_prubezne_hodnoceni.sql a migrace_dvoji_karty.sql – účty z appky, ostrá práva, role
 // auditor, materiály na procvičování, kartotéka lektorů, smlouva od–do
 // s mazáním z kartoték, vlastní stoly pro online výuku, zálohy z appky
-// průběžné hodnocení klientů a sloučení dvojích karet klientů).
+// průběžné hodnocení klientů, sloučení dvojích karet klientů
+// a migrace_mesicni_kontrola.sql – stránka Kontrola měsíce).
 //
 // Účty lektorů zakládá administrátor přímo v appce: Rozvrh -> „Účty".
 // ---------------------------------------------------------------------------

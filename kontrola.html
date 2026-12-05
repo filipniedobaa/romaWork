@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8" />
+  <!-- Stejně jako ostatní stránky: na telefonu se vykreslí v šířce 1200 px. -->
+  <meta name="viewport" content="width=1200" />
+  <title>Kontrola měsíce – PoraDys</title>
+  <link rel="stylesheet" href="styles.css?v=65" />
+  <style>
+    .kc-wrap { max-width: 1300px; margin: 0 auto; padding: 14px 20px 60px; }
+    .kc-top { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+    .kc-top h1 { margin: 0; font-size: 22px; color: var(--title); }
+    .kc-top a { font-size: 13px; color: var(--accent); text-decoration: none; }
+    .kc-top a:hover { text-decoration: underline; }
+    .kc-sub { color: var(--muted); font-size: 13px; margin: 4px 0 12px; max-width: 900px; }
+
+    .kc-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 6px 0 14px; }
+    .kc-controls button { border: 1px solid var(--line-strong); background: #fff; border-radius: 5px; padding: 7px 12px; cursor: pointer; font-size: 13px; }
+    .kc-month { display: flex; align-items: center; gap: 4px; border: 1px solid var(--line-strong); border-radius: 5px; padding: 2px 4px; background: #fff; }
+    .kc-month button { border: 0; padding: 4px 8px; }
+    .kc-month b { min-width: 130px; text-align: center; font-size: 14px; }
+
+    .kc-checks { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; margin-bottom: 14px; }
+    .kc-check { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+    .kc-check:last-child { border-bottom: 0; }
+    .kc-check .ic { width: 22px; height: 22px; border-radius: 50%; flex: 0 0 22px; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 13px; }
+    .kc-check.ok .ic { background: #2e7d32; }
+    .kc-check.warn .ic { background: #e08a00; }
+    .kc-check.bad .ic { background: #c62828; }
+    .kc-check .tx { flex: 1; }
+    .kc-check .tx small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+    .kc-check button { border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 5px; padding: 6px 12px; cursor: pointer; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+    .kc-check button:disabled { opacity: .5; cursor: default; }
+
+    .kc-cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
+    .kc-card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+    .kc-card .k { font-size: 12px; color: var(--muted); }
+    .kc-card .v { font-size: 22px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .kc-card .s { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    .kc-h { font-size: 15px; margin: 18px 0 6px; color: var(--title); }
+    .kc-note { font-size: 12px; color: var(--muted); margin: 0 0 6px; }
+    table.kc-table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--line); font-size: 13px; }
+    .kc-table th, .kc-table td { padding: 5px 8px; border-bottom: 1px solid var(--line); text-align: left; }
+    .kc-table th { background: #f5f5f5; font-size: 12px; color: #555; }
+    .kc-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .kc-table tr.sum td { font-weight: 700; border-top: 2px solid #999; background: #fafafa; }
+    .kc-table td.warn { color: #b26a00; font-weight: 600; }
+    .kc-empty { font-size: 13px; color: var(--muted); }
+    .kc-loading { font-size: 14px; color: var(--muted); padding: 30px 0; }
+    .kt-locked { max-width: 460px; margin: 80px auto; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 26px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="kc-wrap">
+    <div class="kc-top">
+      <h1>📊 Kontrola měsíce</h1>
+      <a href="#" id="backLink">← Zpět na rozvrh</a>
+      <a href="#" id="ktLink">Kartotéka klientů</a>
+      <a href="#" id="lekLink">Kartotéka lektorů</a>
+      <button id="ktLogout" class="page-logout" title="Odhlásit se a vrátit se na přihlášení">Odhlásit</button>
+    </div>
+    <p class="kc-sub">
+      Vezme všechny lekce vybraného měsíce z rozvrhu a porovná je s tím, kolik hodin se strhlo klientům
+      a kolik se zapsalo lektorům. Když všechno sedí, svítí zeleně. Lekce, které proběhly, ale nikdo je
+      nepotvrdil, jde tady jedním tlačítkem označit jako odučené.
+    </p>
+
+    <div id="lockedBox" class="kt-locked hidden"></div>
+
+    <div id="mainBox">
+      <div class="kc-controls">
+        <span class="kc-month">
+          <button id="mPrev" title="Předchozí měsíc">◀</button>
+          <b id="mName"></b>
+          <button id="mNext" title="Další měsíc">▶</button>
+        </span>
+        <button id="reloadBtn" title="Načíst znovu z databáze">↻ Načíst znovu</button>
+        <button id="csvBtn" title="Stáhnout souhrn, lektory a nepotvrzené lekce do Excelu">⬇ Excel</button>
+      </div>
+      <div id="content"><div class="kc-loading">Načítám…</div></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- ?v=N musí být stejné ve všech stránkách – viz index.html -->
+  <script src="config.js?v=65"></script>
+  <script src="spolecne.js?v=65"></script>
+  <script src="kontrola.js?v=65"></script>
+</body>
+</html>
