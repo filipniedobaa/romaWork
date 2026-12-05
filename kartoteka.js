@@ -57,11 +57,11 @@ const DbKt = {
     const c = db();
     if (id) {
       const { error } = await c.from("students").update(fields).eq("id", id);
-      if (error) throw error;
+      if (error) throw dupNameError(error, fields.name);
       return id;
     }
     const { data, error } = await c.from("students").insert(fields).select("id").single();
-    if (error) throw error;
+    if (error) throw dupNameError(error, fields.name);
     return data.id;
   },
   async addPayment(p) {
@@ -90,6 +90,19 @@ const DbKt = {
 };
 
 const kt = DbKt;
+
+// Dvě karty se stejným jménem databáze nepustí (rozvrh páruje lekce podle
+// jména a dvojí karta by dělila platby a hodiny). Srozumitelná hláška místo
+// „duplicate key value violates unique constraint".
+function dupNameError(error, name) {
+  if (error && error.code === "23505") {
+    const e = new Error("Klient „" + name + "“ už v kartotéce je. Otevřete jeho kartu, " +
+      "nebo jméno odlište (třeba třídou: „" + name + " 7.B“).");
+    e.duplicate = true;
+    return e;
+  }
+  return error;
+}
 
 // ---------- Historie lekcí klienta ----------
 // Celá historie bez omezení počtu. Dřív karta ukazovala jen 60 nejnovějších
@@ -784,7 +797,7 @@ function exportCsv() {
 async function runImport() {
   const lines = $("impText").value.split("\n").map((l) => l.trim()).filter(Boolean);
   if (!lines.length) { $("impInfo").textContent = "Vložte alespoň jeden řádek."; return; }
-  let ok = 0, bad = 0;
+  let ok = 0, bad = 0, dup = 0;
   $("impRun").disabled = true;
   for (const line of lines) {
     const p = line.split(";").map((x) => x.trim());
@@ -805,10 +818,12 @@ async function runImport() {
         });
       }
       ok++;
-    } catch (e) { console.error(line, e); bad++; }
+    } catch (e) { console.error(line, e); if (e.duplicate) dup++; else bad++; }
   }
   $("impRun").disabled = false;
-  $("impInfo").textContent = "Importováno " + ok + " klientů" + (bad ? ", " + bad + " řádků přeskočeno (chyba)" : "") + ".";
+  $("impInfo").textContent = "Importováno " + ok + " klientů" +
+    (dup ? ", " + dup + " už v kartotéce byli (přeskočeno)" : "") +
+    (bad ? ", " + bad + " řádků přeskočeno (chyba)" : "") + ".";
   await refreshList();
 }
 

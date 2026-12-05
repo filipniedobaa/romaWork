@@ -13,7 +13,8 @@
 -- 4) Stržené hodiny nesedí s délkou lekce.
 -- 5) Lekce proběhla (od 1. 9.), ale nikdo ji nepotvrdil jako odučenou –
 --    kredit se za ni zatím nestrhl.
--- 6) Lekce v rozvrhu bez žáka – nikomu nic nestrhne.
+-- 6) Proběhlá lekce bez žáka – nikomu nic nestrhne. Když je odučená
+--    a má lektora, lektorovi se za ni zapsaly hodiny (VOLNO, Oběd…?).
 -- 7) Možná dvojí karta téhož klienta (stejné jméno bez diakritiky nebo
 --    s prohozeným jménem a příjmením) – hodiny se pak dělí mezi dvě karty.
 -- ===========================================================================
@@ -92,14 +93,19 @@ where l.kind = 'lesson' and not l.done and l.status = 'planned'
 group by s.name
 
 union all
--- 6) Lekce bez žáka od 1. 9.
-select '6 Lekce v rozvrhu bez žáka (nic nestrhne)', 'lektor: ' || coalesce(lec.name, '—'), 1,
-       to_char(l.starts_at at time zone 'Europe/Prague', 'DD. MM. YYYY HH24:MI') || ' · ' || coalesce(l.subject, '')
+-- 6) Proběhlé lekce bez žáka od 1. 9. (budoucí zápisy se nevypisují)
+select case when l.done and l.lector_id is not null
+            then '6a Zápis bez žáka – lektorovi zapsány hodiny'
+            else '6b Zápis bez žáka – nic se nepočítá' end,
+       'lektor: ' || coalesce(lec.name, '—'),
+       round((extract(epoch from (l.ends_at - l.starts_at)) / 3600.0)::numeric, 2),
+       to_char(l.starts_at at time zone 'Europe/Prague', 'DD. MM. YYYY HH24:MI') || ' · ' || coalesce(nullif(l.subject, ''), '(bez názvu)')
          || ' · ' || coalesce(l.room_id, '') || case when l.done then ' · odučeno' else '' end
 from lessons l
 left join lectors lec on lec.id = l.lector_id
 where l.kind = 'lesson' and l.status <> 'cancelled'
   and l.starts_at >= timestamptz '2026-09-01 00:00 Europe/Prague'
+  and l.starts_at < now()
   and not exists (select 1 from attendance a where a.lesson_id = l.id)
 
 union all

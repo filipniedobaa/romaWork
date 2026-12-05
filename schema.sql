@@ -137,6 +137,9 @@ create index if not exists work_log_lector_date_idx on work_log (lector_id, work
 -- Jméno lektora je klíč, podle kterého rozvrh páruje lekce a výkaz sčítá
 -- hodiny – dvě karty se stejným jménem by výkaz rozdělily na dvě půlky.
 create unique index if not exists lectors_name_uidx on lectors (name);
+-- Totéž u klientů: rozvrh páruje lekce s kartou podle jména, dvojí karta by
+-- dělila platby a odučené hodiny mezi dvě karty (migrace_dvoji_karty.sql).
+create unique index if not exists students_name_uidx on students (lower(trim(name)));
 
 -- Trigger: potvrzení lekce zapíše/aktualizuje práci, odškrtnutí ji odebere.
 create or replace function log_lesson_work() returns trigger
@@ -814,14 +817,17 @@ begin
     return 0;
   end if;
 
-  update public.lessons
+  -- Jen lekce se žákem: zápis bez žáka (VOLNO, Oběd…) by lektorovi připsal
+  -- hodiny. Když se má zaplatit (ADMINISTRATIVA), potvrdí se ručně.
+  update public.lessons l
      set done = true,
-         status = case when status = 'planned' then 'done' else status end
-   where kind = 'lesson'
-     and not done
-     and status not in ('cancelled', 'no_show')
-     and ends_at <= now()
-     and (starts_at at time zone 'Europe/Prague')::date = (now() at time zone 'Europe/Prague')::date;
+         status = case when l.status = 'planned' then 'done' else l.status end
+   where l.kind = 'lesson'
+     and not l.done
+     and l.status not in ('cancelled', 'no_show')
+     and l.ends_at <= now()
+     and (l.starts_at at time zone 'Europe/Prague')::date = (now() at time zone 'Europe/Prague')::date
+     and exists (select 1 from public.attendance a where a.lesson_id = l.id);
   get diagnostics n = row_count;
   return n;
 end $$;

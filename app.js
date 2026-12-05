@@ -116,13 +116,26 @@ const SupabaseProvider = {
     const key = "S:" + name;
     if (cache && cache.has(key)) return cache.get(key);
     const c = db();
-    const { data } = await c.from("students").select("id").eq("name", name).limit(1);
-    let id = data && data.length ? data[0].id : null;
+    // Nejdřív přesná shoda, pak bez ohledu na velká/malá písmena – „novák jan"
+    // musí najít kartu „Novák Jan", ne založit druhou (dvojí karty dělily
+    // platby a odučené hodiny mezi dvě karty). Databáze stejné jméno podruhé
+    // ani nepustí (students_name_uidx).
+    const find = async () => {
+      let { data } = await c.from("students").select("id").eq("name", name).limit(1);
+      if (data && data.length) return data[0].id;
+      ({ data } = await c.from("students").select("id")
+        .ilike("name", name.trim().replace(/[\\%_]/g, (ch) => "\\" + ch)).limit(1));
+      return data && data.length ? data[0].id : null;
+    };
+    let id = await find();
     if (!id) {
       const { data: ins, error } = await c.from("students")
-        .insert(Object.assign({ name, status: "active" }, fields || {})).select("id").single();
-      if (error) throw error;
-      id = ins.id;
+        .insert(Object.assign({ name: name.trim(), status: "active" }, fields || {})).select("id").single();
+      // Mezitím ji založil někdo jiný (nebo se liší jen mezerami) – vezme se ta.
+      if (error && error.code === "23505") id = await find();
+      else if (error) throw error;
+      else id = ins.id;
+      if (!id) throw new Error("Klienta „" + name + "“ se nepodařilo najít ani založit.");
     }
     if (cache) cache.set(key, id);
     return id;
@@ -1998,8 +2011,12 @@ function exportRange(range) {
 // obou režimů (prezenční i online), ale jen ty naplánované – zrušené,
 // nedostavené ani směny lektorů u stolu se nedotýká.
 function pendingLessonsOfDay() {
+  // Jen lekce se žákem. Zápisy bez žáka (VOLNO, Oběd, dostupnost lektora…)
+  // by lektorovi připsaly hodiny – když se mají zaplatit (ADMINISTRATIVA),
+  // potvrdí se ručně v detailu. Stejně to dělá odučení ve 21:00.
   return state.lessons.filter(
-    (l) => isLesson(l) && !l.done && l.status !== "cancelled" && l.status !== "no_show"
+    (l) => isLesson(l) && !l.done && l.status !== "cancelled" && l.status !== "no_show" &&
+      String(l.student_names || "").trim() !== ""
   );
 }
 

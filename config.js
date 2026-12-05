@@ -8,11 +8,11 @@
 // (naposledy migrace_ucty_lektoru.sql, migrace_prava_ostry_provoz.sql,
 // migrace_role_auditor.sql, migrace_materialy.sql,
 // migrace_kartoteka_lektoru.sql, migrace_smlouva_a_mazani.sql,
-// migrace_online_stoly.sql, migrace_zalohy_oznaceni_oduceno.sql
-// a migrace_prubezne_hodnoceni.sql – účty z appky, ostrá práva, role
+// migrace_online_stoly.sql, migrace_zalohy_oznaceni_oduceno.sql,
+// migrace_prubezne_hodnoceni.sql a migrace_dvoji_karty.sql – účty z appky, ostrá práva, role
 // auditor, materiály na procvičování, kartotéka lektorů, smlouva od–do
 // s mazáním z kartoték, vlastní stoly pro online výuku, zálohy z appky
-// a průběžné hodnocení klientů).
+// průběžné hodnocení klientů a sloučení dvojích karet klientů).
 //
 // Účty lektorů zakládá administrátor přímo v appce: Rozvrh -> „Účty".
 // ---------------------------------------------------------------------------
