@@ -96,8 +96,11 @@ const kt = DbKt;
 // „duplicate key value violates unique constraint".
 function dupNameError(error, name) {
   if (error && error.code === "23505") {
-    const e = new Error("Klient „" + name + "“ už v kartotéce je. Otevřete jeho kartu, " +
-      "nebo jméno odlište (třeba třídou: „" + name + " 7.B“).");
+    // Nejčastěji je to bývalý klient, který se vrátil – v seznamu není vidět,
+    // dokud se nezaškrtne „zobrazit i bývalé“ (tak vznikla dvojí karta Cabalové).
+    const e = new Error("Klient „" + name + "“ už v kartotéce je – možná mezi bývalými " +
+      "(zaškrtněte „zobrazit i bývalé“). Otevřete jeho kartu a přepněte ho na aktivního. " +
+      "Pokud jde opravdu o jiného člověka, jméno odlište (třeba třídou: „" + name + " 7.B“).");
     e.duplicate = true;
     return e;
   }
