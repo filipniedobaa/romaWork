@@ -42,25 +42,16 @@ const DbKt = {
   },
   async getCard(id) {
     const c = db();
-    const [st, cr, pay, att] = await Promise.all([
+    const [st, cr, pay, att, cl] = await Promise.all([
       c.from("students").select("*").eq("id", id).single(),
       c.from("student_credit").select("*").eq("student_id", id).single(),
       c.from("payments").select("*").eq("student_id", id).order("paid_at", { ascending: false }),
       c.from("attendance").select("lessons(id, starts_at, ends_at, subject, done, status, lectors(name))").eq("student_id", id),
+      c.from("credit_log").select("lesson_id, lesson_date, hours, subject").eq("student_id", id),
     ]);
-    if (st.error) throw st.error;
-    const lessons = (att.data || [])
-      .map((a) => a.lessons).filter(Boolean)
-      .map((l) => ({
-        starts: l.starts_at,
-        subject: l.subject || "—",
-        lector: (l.lectors && l.lectors.name) || "—",
-        hours: Math.round(((new Date(l.ends_at) - new Date(l.starts_at)) / 3600000) * 100) / 100,
-        done: l.done,
-      }))
-      .sort((a, b) => new Date(b.starts) - new Date(a.starts))
-      .slice(0, 60);
-    return { student: st.data, credit: cr.data, payments: pay.data || [], lessons };
+    // Když se nenačte cokoli z toho, karta by ukázala neúplná čísla – radši chyba.
+    for (const r of [st, pay, att, cl]) if (r.error) throw r.error;
+    return { student: st.data, credit: cr.data, payments: pay.data || [], lessons: buildLessonHistory(att.data, cl.data) };
   },
   async saveStudent(fields, id) {
     const c = db();
@@ -100,10 +91,168 @@ const DbKt = {
 
 const kt = DbKt;
 
+// ---------- Historie lekcí klienta ----------
+// Celá historie bez omezení počtu. Dřív karta ukazovala jen 60 nejnovějších
+// řádků a počítala mezi ně i lekce naplánované dopředu, takže u klienta
+// s pravidelnou výukou starší měsíce z karty zmizely.
+//
+// Odučené hodiny se berou z credit_log – přesně z toho, z čeho databáze
+// počítá „vyčerpáno" a zůstatek. Součet všech měsíců proto vždy sedí
+// s číslem nahoře v kartě. Čerpání, jehož lekce už v rozvrhu není (roční
+// úklid), se ukáže jako samostatný řádek, aby v součtu nic nechybělo.
+function buildLessonHistory(attRows, creditRows) {
+  const charged = new Map();   // lesson_id -> čerpané hodiny
+  const orphans = [];          // čerpání bez lekce v rozvrhu
+  (creditRows || []).forEach((c) => {
+    if (c.lesson_id) charged.set(c.lesson_id, (charged.get(c.lesson_id) || 0) + Number(c.hours || 0));
+    else orphans.push(c);
+  });
+  const now = Date.now();
+  const seen = new Set();
+  const out = [];
+  (attRows || []).map((a) => a.lessons).filter(Boolean).forEach((l) => {
+    if (seen.has(l.id)) return;
+    seen.add(l.id);
+    const start = new Date(l.starts_at);
+    const ch = charged.has(l.id) ? charged.get(l.id) : 0;
+    let state;
+    if (ch > 0) state = l.status === "no_show" ? "nedostavil se – účtováno" : "odučeno";
+    else if (l.status === "cancelled") state = "zrušeno";
+    else if (l.status === "no_show") state = "nedostavil se";
+    else if (start.getTime() > now) state = "naplánováno";
+    else state = "zatím nepotvrzeno";
+    out.push({
+      date: start, time: fmtClock(start) + "–" + fmtClock(new Date(l.ends_at)),
+      subject: l.subject || "—",
+      lector: (l.lectors && l.lectors.name) || "—",
+      hours: Math.round(((new Date(l.ends_at) - start) / 3600000) * 100) / 100,
+      charged: ch, state,
+    });
+  });
+  // Čerpání, jehož lekce v načteném rozvrhu není.
+  (creditRows || []).forEach((c) => {
+    if (c.lesson_id && seen.has(c.lesson_id)) return;
+    const [y, m, d] = String(c.lesson_date).slice(0, 10).split("-").map(Number);
+    out.push({
+      date: new Date(y, m - 1, d), time: "",
+      subject: c.subject || "—", lector: "—",
+      hours: Number(c.hours || 0), charged: Number(c.hours || 0),
+      state: "odučeno (starší lekce, v rozvrhu už není)",
+    });
+  });
+  return out.sort((a, b) => b.date - a.date);
+}
+
+function fmtClock(d) { return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); }
+function monthKeyOf(d) { return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); }
+function monthKeyLabel(key) {
+  const [y, m] = key.split("-").map(Number);
+  return MONTHS[m - 1] + " " + y;
+}
+function paidDate(p) {
+  const [y, m, d] = String(p.paid_at).slice(0, 10).split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+// Měsíce, které jde v kartě vybrat: všechny s lekcí nebo platbou + aktuální.
+function cardMonths(card) {
+  const set = new Set([monthKeyOf(new Date())]);
+  card.lessons.forEach((l) => set.add(monthKeyOf(l.date)));
+  card.payments.forEach((p) => set.add(monthKeyOf(paidDate(p))));
+  return [...set].sort().reverse();
+}
+
+// Lekce a platby vybraného období ("all" = celá historie).
+function cardPeriod(card, key) {
+  const inP = (d) => key === "all" || monthKeyOf(d) === key;
+  const lessons = card.lessons.filter((l) => inP(l.date));
+  const payments = card.payments.filter((p) => inP(paidDate(p)));
+  const sum = (arr, f) => Math.round(arr.reduce((s, x) => s + f(x), 0) * 100) / 100;
+  return {
+    lessons, payments,
+    label: key === "all" ? "celá historie" : monthKeyLabel(key),
+    usedH: sum(lessons, (l) => l.charged),
+    doneCount: lessons.filter((l) => l.charged > 0).length,
+    plannedH: sum(lessons.filter((l) => l.state === "naplánováno" || l.state === "zatím nepotvrzeno"), (l) => l.hours),
+    paidH: sum(payments, (p) => Number(p.hours_credit || 0)),
+    paidCzk: sum(payments, (p) => Number(p.amount_czk || 0)),
+  };
+}
+
+function cardFileName(key) {
+  const name = String((openCard.student && openCard.student.name) || "klient")
+    .normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return "hodiny-" + name + "-" + (key === "all" ? "celkem" : key);
+}
+
+// Excel: jeden řádek = jedna lekce, dole součty a stav kreditu.
+function exportCardCsv() {
+  const key = cardMonth;
+  const P = cardPeriod(openCard, key);
+  const cr = openCard.credit || {};
+  const lines = [["Datum", "Čas", "Předmět", "Lektor", "Délka (h)", "Stav", "Odučeno – čerpáno z kreditu (h)"]];
+  P.lessons.slice().reverse().forEach((l) => lines.push([
+    l.date.getDate() + ". " + (l.date.getMonth() + 1) + ". " + l.date.getFullYear(),
+    l.time, l.subject, l.lector, fmtH(l.hours), l.state, fmtH(l.charged),
+  ]));
+  lines.push([]);
+  lines.push(["Odučeno za období (" + P.label + ")", "", "", "", "", "", fmtH(P.usedH)]);
+  if (P.payments.length) {
+    lines.push([]);
+    lines.push(["Platby v období", "", "", "", "Kredit (h)", "Způsob", "Částka Kč"]);
+    P.payments.slice().reverse().forEach((p) => lines.push([
+      fmtDateCz(p.paid_at), "", p.note || "", "", fmtH(p.hours_credit), p.method || "", Math.round(Number(p.amount_czk || 0)),
+    ]));
+  }
+  lines.push([]);
+  lines.push(["Stav kreditu k " + fmtDateCz(monthKeyOf(new Date()) + "-" + String(new Date().getDate()).padStart(2, "0")), "", "", "", "", "", ""]);
+  lines.push(["Zaplaceno hodin celkem", "", "", "", "", "", fmtH(cr.paid_hours)]);
+  lines.push(["Vyčerpáno hodin celkem", "", "", "", "", "", fmtH(cr.used_hours)]);
+  lines.push(["Zůstatek hodin", "", "", "", "", "", fmtH(cr.balance_hours)]);
+  downloadCsv(cardFileName(key) + ".csv", lines);
+}
+
+// Přehled k vytištění nebo uložení do PDF a poslání rodičům.
+function printCardReport() {
+  const key = cardMonth;
+  const P = cardPeriod(openCard, key);
+  const cr = openCard.credit || {};
+  const s = openCard.student || {};
+  const td = (v, cls) => "<td" + (cls ? ' class="' + cls + '"' : "") + ">" + escapeHtml(v) + "</td>";
+  let rowsHtml = "";
+  P.lessons.slice().reverse().forEach((l) => {
+    rowsHtml += "<tr>" + td(l.date.getDate() + ". " + (l.date.getMonth() + 1) + ". " + l.date.getFullYear()) +
+      td(l.time) + td(l.subject) + td(l.lector) + td(l.state) + td(fmtH(l.charged), "num") + "</tr>";
+  });
+  let payHtml = "";
+  if (P.payments.length) {
+    payHtml = "<h3>Platby v období</h3><table><tr><th>Datum</th><th>Způsob</th><th>Poznámka</th>" +
+      '<th class="num">Kredit (h)</th><th class="num">Částka Kč</th></tr>' +
+      P.payments.slice().reverse().map((p) => "<tr>" + td(fmtDateCz(p.paid_at)) + td(p.method || "") + td(p.note || "") +
+        td(fmtH(p.hours_credit), "num") + td(Math.round(Number(p.amount_czk || 0)).toLocaleString("cs-CZ"), "num") + "</tr>").join("") +
+      "</table>";
+  }
+  $("printArea").innerHTML =
+    '<div class="pr-head"><div class="pr-brand">PoraDys – doučování Kladno</div>' +
+    "<h2>Přehled hodin: " + escapeHtml(s.name || "") + "</h2>" +
+    '<div class="pr-sub">Období: ' + escapeHtml(P.label) + " · vytištěno " + escapeHtml(fmtDateCz(monthKeyOf(new Date()) + "-" + String(new Date().getDate()).padStart(2, "0"))) + "</div></div>" +
+    (rowsHtml
+      ? '<table><tr><th>Datum</th><th>Čas</th><th>Předmět</th><th>Lektor</th><th>Stav</th><th class="num">Odučeno (h)</th></tr>' +
+        rowsHtml + '<tr class="sum"><td colspan="5">Odučeno celkem za období</td><td class="num">' + fmtH(P.usedH) + "</td></tr></table>"
+      : "<p>V tomto období nejsou žádné lekce.</p>") +
+    payHtml +
+    '<h3>Stav kreditu k dnešnímu dni</h3><table class="pr-credit">' +
+    "<tr><td>Zaplaceno hodin celkem</td><td class=\"num\">" + fmtH(cr.paid_hours) + "</td></tr>" +
+    "<tr><td>Vyčerpáno hodin celkem</td><td class=\"num\">" + fmtH(cr.used_hours) + "</td></tr>" +
+    '<tr class="sum"><td>Zbývá hodin</td><td class="num">' + fmtH(cr.balance_hours) + "</td></tr></table>";
+  window.print();
+}
+
 // ---------- Stav ----------
 let rows = [];          // řádky přehledu (student_credit)
 let openId = null;      // id otevřené karty (null = nový klient)
 let openCard = null;    // načtená karta
+let cardMonth = null;   // měsíc vybraný v kartě („2026-11", nebo "all" = celá historie)
 
 // ---------- Přehled (TOTAL) ----------
 function visibleRows() {
@@ -326,6 +475,7 @@ function methodOptions(sel) {
 
 async function openCardPanel(id) {
   openId = id;
+  cardMonth = monthKeyOf(new Date());
   if (id) {
     try { openCard = await kt.getCard(id); }
     catch (e) { alert("Kartu se nepodařilo načíst: " + (e.message || e)); return; }
@@ -408,30 +558,51 @@ function renderCard() {
   // Odučené hodiny se počítají výhradně z rozvrhu (potvrzené lekce) – ručně
   // se nepřidávají, aby čísla v kartě vždy odpovídala tomu, co se doopravdy
   // odučilo. Oprava se dělá u konkrétní lekce v rozvrhu.
-  const usedH = fmtH((cr && cr.used_hours) || 0);
-  // V seznamu jsou i lekce naplánované dopředu, proto „lekce v rozvrhu" –
-  // kredit čerpají jen ty potvrzené jako odučené.
-  let lessonsHtml = '<div class="kt-section-h">Lekce v rozvrhu · odučeno ' + usedH + " h</div>";
+  // Lekce po měsících: šipkami nebo výběrem se přepíná měsíc, „celá historie"
+  // ukáže všechno. Vpravo u lekce jsou hodiny, které čerpaly kredit; lekce,
+  // které kredit nečerpaly (naplánované, zrušené…), mají délku šedě.
+  let lessonsHtml = '<div class="kt-section-h">Lekce a odučené hodiny</div>';
   if (openId) {
-    if (openCard.lessons.length) {
+    const months = cardMonths(openCard);
+    if (cardMonth !== "all" && !months.includes(cardMonth)) cardMonth = months[0];
+    const P = cardPeriod(openCard, cardMonth);
+    const idx = months.indexOf(cardMonth);
+    lessonsHtml += '<div class="lm-nav">' +
+      '<button id="lmPrev" title="Předchozí měsíc"' + (cardMonth === "all" || idx >= months.length - 1 ? " disabled" : "") + ">‹</button>" +
+      '<select id="lmSel"><option value="all"' + (cardMonth === "all" ? " selected" : "") + ">Celá historie</option>" +
+      months.map((k) => '<option value="' + k + '"' + (k === cardMonth ? " selected" : "") + ">" + monthKeyLabel(k) + "</option>").join("") +
+      "</select>" +
+      '<button id="lmNext" title="Další měsíc"' + (cardMonth === "all" || idx <= 0 ? " disabled" : "") + ">›</button>" +
+      '<span style="flex:1"></span>' +
+      '<button id="lmCsv" title="Stáhnout lekce vybraného období do Excelu">⬇ Excel</button>' +
+      '<button id="lmPrint" title="Přehled hodin vybraného období k vytištění nebo uložení do PDF">🖨 Přehled pro rodiče</button>' +
+      "</div>";
+    lessonsHtml += '<div class="lm-sum">' + escapeHtml(P.label.charAt(0).toUpperCase() + P.label.slice(1)) +
+      ": odučeno <b>" + fmtH(P.usedH) + " h</b> (" + P.doneCount + " " + plural(P.doneCount, "lekce", "lekce", "lekcí") + ")" +
+      (P.plannedH ? " · naplánováno / nepotvrzeno " + fmtH(P.plannedH) + " h" : "") +
+      (P.paidH ? " · zaplaceno " + fmtH(P.paidH) + " h" : "") + "</div>";
+    if (P.lessons.length) {
       let lastMonth = "";
-      const MONTHS = ["ledna","února","března","dubna","května","června","července","srpna","září","října","listopadu","prosince"];
       lessonsHtml += '<div class="lessons-scroll">';
-      openCard.lessons.forEach((l) => {
-        const d = new Date(l.starts);
-        const mKey = d.getFullYear() + "-" + d.getMonth();
-        if (mKey !== lastMonth) {
-          lastMonth = mKey;
-          lessonsHtml += '<div class="lesson-month">' + MONTHS[d.getMonth()].toUpperCase() + " " + d.getFullYear() + "</div>";
+      P.lessons.forEach((l) => {
+        if (cardMonth === "all") {
+          const mKey = monthKeyOf(l.date);
+          if (mKey !== lastMonth) {
+            lastMonth = mKey;
+            lessonsHtml += '<div class="lesson-month">' + monthKeyLabel(mKey).toUpperCase() +
+              " · odučeno " + fmtH(cardPeriod(openCard, mKey).usedH) + " h</div>";
+          }
         }
-        lessonsHtml += '<div class="lesson-row"><span class="d">' + d.getDate() + ". " + (d.getMonth() + 1) + ". " +
-          String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0") + "</span>" +
-          '<span class="s">' + escapeHtml(l.subject) + " · " + escapeHtml(l.lector) + (l.done ? " ✓" : ' <span style="color:#999">(neodučeno)</span>') + "</span>" +
-          '<span class="h">' + fmtH(l.hours) + " h</span></div>";
+        const ok = l.charged > 0;
+        lessonsHtml += '<div class="lesson-row' + (ok ? "" : " not-charged") + '"><span class="d">' +
+          l.date.getDate() + ". " + (l.date.getMonth() + 1) + ". " + (l.time ? l.time.slice(0, 5) : "") + "</span>" +
+          '<span class="s">' + escapeHtml(l.subject) + " · " + escapeHtml(l.lector) +
+          ' <span class="st">' + (ok ? "✓ " : "") + escapeHtml(l.state) + "</span></span>" +
+          '<span class="h">' + fmtH(ok ? l.charged : l.hours) + " h</span></div>";
       });
       lessonsHtml += "</div>";
     } else {
-      lessonsHtml += '<span style="font-size:12px;color:#999;">Žádné lekce v rozvrhu (starší než rok jsou po úklidu – kredit je ale započtený).</span>';
+      lessonsHtml += '<span style="font-size:12px;color:#999;">V tomto období žádné lekce.</span>';
     }
   }
 
@@ -465,6 +636,21 @@ function renderCard() {
       } catch (err) { alert("Smazání selhalo: " + (err.message || err)); }
     };
   });
+  // Přepínání měsíců v historii lekcí – načtené je všechno, jen se překreslí.
+  const lmSel = $("lmSel");
+  if (lmSel) {
+    const go = (key) => {
+      // Rolování karty se při překreslení nesmí vrátit nahoru.
+      const body = $("cardBody"), top = body.scrollTop;
+      cardMonth = key; renderCard(); body.scrollTop = top;
+    };
+    lmSel.onchange = () => go(lmSel.value);
+    const months = [...lmSel.options].map((o) => o.value).filter((v) => v !== "all");
+    $("lmPrev").onclick = () => { const i = months.indexOf(cardMonth); if (i >= 0 && i < months.length - 1) go(months[i + 1]); };
+    $("lmNext").onclick = () => { const i = months.indexOf(cardMonth); if (i > 0) go(months[i - 1]); };
+    $("lmCsv").onclick = exportCardCsv;
+    $("lmPrint").onclick = printCardReport;
+  }
   const pAdd = $("pAdd");
   if (pAdd) pAdd.onclick = async () => {
     const hours = Number($("pHours").value);

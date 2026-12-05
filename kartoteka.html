@@ -10,7 +10,7 @@
        prsty je čitelné. Počítač tuhle značku ignoruje. -->
   <meta name="viewport" content="width=1200" />
   <title>Kartotéka – PoraDys</title>
-  <link rel="stylesheet" href="styles.css?v=63" />
+  <link rel="stylesheet" href="styles.css?v=64" />
   <style>
     /* Styly jen pro kartotéku */
     .kt-wrap { max-width: 1500px; margin: 0 auto; padding: 14px 20px 60px; }
@@ -170,7 +170,7 @@
     .card-fields .field.check-field label.check { min-height: 33px; display: flex; align-items: center; gap: 7px; font-size: 12.5px; cursor: pointer; margin: 0; }
     .card-fields .field.check-field input[type="checkbox"] { width: 17px; height: 17px; }
     /* Dlouhý seznam výuky se posouvá uvnitř svého sloupce, ne celá karta */
-    .lessons-scroll { max-height: 260px; overflow-y: auto; }
+    .lessons-scroll { max-height: 320px; overflow-y: auto; }
     @media (max-width: 700px) { .card-main { grid-template-columns: 1fr; } }
 
     .lesson-month { font-size: 12px; font-weight: 700; color: var(--muted); margin: 10px 0 3px; }
@@ -178,6 +178,34 @@
     .lesson-row .d { width: 118px; color: var(--muted); flex: 0 0 auto; }
     .lesson-row .s { flex: 1; }
     .lesson-row .h { width: 46px; text-align: right; font-variant-numeric: tabular-nums; }
+    .lesson-row .st { font-size: 11.5px; color: #2e7d32; }
+    .lesson-row.not-charged .st, .lesson-row.not-charged .h { color: #999; }
+    /* Přepínání měsíců v historii lekcí */
+    .lm-nav { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0 6px; }
+    .lm-nav button, .lm-nav select { border: 1px solid var(--line-strong); background: #fff; border-radius: 5px; padding: 4px 9px; font-size: 12.5px; cursor: pointer; }
+    .lm-nav button:disabled { opacity: .4; cursor: default; }
+    .lm-nav select { min-width: 150px; }
+    .lm-sum { font-size: 12.5px; margin: 2px 0 4px; }
+
+    /* Přehled hodin pro rodiče – vidět jen při tisku */
+    #printArea { display: none; }
+    @media print {
+      @page { size: A4 portrait; margin: 14mm 12mm; }
+      body { background: #fff; }
+      body > *:not(#printArea) { display: none !important; }
+      #printArea { display: block !important; font-size: 11.5pt; color: #000; }
+      #printArea .pr-brand { font-size: 10pt; color: #555; }
+      #printArea h2 { margin: 2px 0 2px; font-size: 16pt; }
+      #printArea .pr-sub { font-size: 10pt; color: #555; margin-bottom: 10px; }
+      #printArea h3 { font-size: 12pt; margin: 14px 0 4px; }
+      #printArea table { width: 100%; border-collapse: collapse; }
+      #printArea th, #printArea td { border-bottom: 1px solid #ccc; padding: 3px 5px; text-align: left; font-size: 10pt; }
+      #printArea th { background: #f2f2f2; }
+      #printArea .num { text-align: right; }
+      #printArea tr.sum td { font-weight: 700; border-top: 2px solid #000; }
+      #printArea tr { break-inside: avoid; page-break-inside: avoid; }
+      #printArea .pr-credit { width: 60%; }
+    }
 
     /* Hromadný import */
     .imp-modal { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 40; display: flex; align-items: center; justify-content: center; }
@@ -341,6 +369,9 @@
        uložení zavírá, takže výsledek se musí ukázat mimo ni. -->
   <div id="toast" class="toast hidden"></div>
 
+  <!-- Sem se vloží přehled hodin klienta, když se tiskne (viz @media print). -->
+  <div id="printArea"></div>
+
   <!-- Hromadný import -->
   <div id="impModal" class="imp-modal hidden">
     <div class="imp-card">
@@ -362,8 +393,8 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- ?v=N musí být stejné ve všech třech stránkách – viz index.html -->
-  <script src="config.js?v=63"></script>
-  <script src="spolecne.js?v=63"></script>
-  <script src="kartoteka.js?v=63"></script>
+  <script src="config.js?v=64"></script>
+  <script src="spolecne.js?v=64"></script>
+  <script src="kartoteka.js?v=64"></script>
 </body>
 </html>
