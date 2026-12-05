@@ -11,6 +11,8 @@
 --                           jako odučené (stejně jako „Vše odučeno" v rozvrhu).
 -- resync_month            – znovu přepočítá kredit klientů i hodiny lektorů
 --                           všech lekcí měsíce přesně podle rozvrhu.
+-- clients_check()         – vyúčtování všech klientů (záložka Klienti):
+--                           zaplaceno, odučeno po měsících, zůstatek, upozornění.
 -- Všechno smí jen administrátor.
 --
 -- Spouštěj až po migrace_dvoji_karty.sql.
